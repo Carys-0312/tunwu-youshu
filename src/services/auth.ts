@@ -1,0 +1,186 @@
+/**
+ * 账号与登录态：只存 JWT 和用户展示信息，不存密码。
+ * 未登录时 App 仍然完全可用，登录只影响“服务器同步”。
+ */
+
+import { API_BASE } from './api';
+
+export interface AuthUser {
+  id: string;
+  username: string;
+  displayName: string;
+  /** data URL；空字符串或 null 表示没设置头像 */
+  avatar?: string | null;
+}
+
+export interface AuthSession {
+  token: string;
+  expiresAt: string;
+  user: AuthUser;
+}
+
+const SESSION_KEY = 'auth_session';
+let cached: AuthSession | null | undefined;
+
+function isExpired(session: AuthSession): boolean {
+  const time = new Date(session.expiresAt).getTime();
+  return Number.isFinite(time) && time <= Date.now();
+}
+
+export function saveSession(session: AuthSession): void {
+  cached = session;
+  try {
+    uni.setStorageSync(SESSION_KEY, JSON.stringify(session));
+  } catch {
+    // 存储不可用时至少保留内存里的登录态
+  }
+}
+
+export function clearSession(): void {
+  cached = null;
+  try {
+    uni.removeStorageSync(SESSION_KEY);
+  } catch {
+    // ignore
+  }
+}
+
+export function getSession(): AuthSession | null {
+  if (cached !== undefined) return cached;
+
+  try {
+    const raw = uni.getStorageSync(SESSION_KEY);
+    if (!raw) {
+      cached = null;
+      return null;
+    }
+    const parsed = (typeof raw === 'string' ? JSON.parse(raw) : raw) as AuthSession;
+    if (!parsed?.token || !parsed?.user?.id) {
+      cached = null;
+      return null;
+    }
+    if (isExpired(parsed)) {
+      clearSession();
+      return null;
+    }
+    cached = parsed;
+    return parsed;
+  } catch {
+    cached = null;
+    return null;
+  }
+}
+
+export function isLoggedIn(): boolean {
+  return getSession() !== null;
+}
+
+/** 给同步等需要身份的请求用；未登录时返回空对象，由调用方决定是否提示登录 */
+export function authHeader(): Record<string, string> {
+  const session = getSession();
+  return session ? { Authorization: `Bearer ${session.token}` } : {};
+}
+
+async function request<T>(path: string, init: RequestInit): Promise<T> {
+  let res: Response;
+  try {
+    res = await fetch(`${API_BASE}${path}`, init);
+  } catch {
+    throw new Error('连不上服务端，检查电脑和手机是否在同一网络');
+  }
+
+  const body = await res.text();
+  let parsed: Record<string, any> | null = null;
+  if (body) {
+    try {
+      parsed = JSON.parse(body);
+    } catch {
+      // 网关错误页之类
+    }
+  }
+
+  if (!res.ok) {
+    if (res.status === 401) clearSession();
+    throw new Error(parsed?.error || `请求失败（${res.status}）`);
+  }
+  return (parsed ?? {}) as T;
+}
+
+function keep(session: AuthSession): AuthSession {
+  if (!session.token || !session.user?.id) {
+    throw new Error('服务端返回的登录信息不完整');
+  }
+  saveSession(session);
+  return session;
+}
+
+export async function register(
+  username: string,
+  password: string,
+  displayName: string,
+): Promise<AuthSession> {
+  const session = await request<AuthSession>('/api/auth/register', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, password, displayName: displayName || null }),
+  });
+  return keep(session);
+}
+
+export async function login(username: string, password: string): Promise<AuthSession> {
+  const session = await request<AuthSession>('/api/auth/login', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, password }),
+  });
+  return keep(session);
+}
+
+export function logout(): void {
+  clearSession();
+}
+
+/** 拉一次最新的账号资料（头像、昵称可能在其他设备改过） */
+export async function fetchMe(): Promise<AuthUser> {
+  const user = await request<AuthUser>('/api/auth/me', {
+    headers: { Accept: 'application/json', ...authHeader() },
+  });
+  const session = getSession();
+  if (session) saveSession({ ...session, user });
+  return user;
+}
+
+/** 改昵称 / 头像；传 null 的字段保持不变，avatar 传空串表示清空 */
+export async function updateProfile(input: {
+  displayName?: string | null;
+  avatar?: string | null;
+}): Promise<AuthUser> {
+  const user = await request<AuthUser>('/api/auth/profile', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeader(),
+    },
+    body: JSON.stringify(input),
+  });
+  const session = getSession();
+  if (session) saveSession({ ...session, user });
+  return user;
+}
+
+/** 改密码，需要提供当前密码 */
+export async function changePassword(
+  currentPassword: string,
+  newPassword: string,
+): Promise<void> {
+  await request<{ ok: boolean }>('/api/auth/password', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeader(),
+    },
+    body: JSON.stringify({ currentPassword, newPassword }),
+  });
+}

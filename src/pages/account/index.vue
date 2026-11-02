@@ -1,0 +1,397 @@
+<script setup lang="ts">
+/**
+ * 个人信息：换头像、改昵称、改密码。
+ * 资料存在服务端账号里，登录同一账号的其他设备也能看到。
+ */
+import { computed, reactive, ref } from 'vue';
+import { onShow } from '@dcloudio/uni-app';
+import {
+  changePassword,
+  fetchMe,
+  getSession,
+  updateProfile,
+  type AuthSession,
+} from '@/services/auth';
+import { pickAvatar } from '@/services/avatar';
+
+const session = ref<AuthSession | null>(getSession());
+const nickname = ref('');
+const avatar = ref('');
+const avatarChanged = ref(false);
+
+const savingProfile = ref(false);
+const savingPassword = ref(false);
+const profileError = ref('');
+const passwordError = ref('');
+const passwordForm = reactive({ current: '', next: '', confirm: '' });
+
+// 输入时才出现的字数 / 规则提示
+const nicknameFocused = ref(false);
+const passwordFocused = ref(false);
+const nicknameCount = computed(() => nickname.value.length);
+const showNicknameHint = computed(() => nicknameFocused.value || nicknameCount.value > 0);
+const nextPasswordLength = computed(() => passwordForm.next.length);
+const showPasswordHint = computed(() => passwordFocused.value || nextPasswordLength.value > 0);
+const confirmMismatch = computed(
+  () => passwordForm.confirm.length > 0 && passwordForm.confirm !== passwordForm.next,
+);
+
+onShow(async () => {
+  if (!getSession()) {
+    uni.redirectTo({ url: '/pages/login/index' });
+    return;
+  }
+  session.value = getSession();
+  nickname.value = session.value?.user.displayName || '';
+  avatar.value = session.value?.user.avatar || '';
+
+  try {
+    const user = await fetchMe();
+    session.value = getSession();
+    nickname.value = user.displayName || '';
+    avatar.value = user.avatar || '';
+    avatarChanged.value = false;
+  } catch (err) {
+    // 拉不到最新资料就先按本机缓存的显示，不影响改名和改密码
+    console.error(err);
+  }
+});
+
+async function chooseAvatar(): Promise<void> {
+  try {
+    const dataUrl = await pickAvatar();
+    avatar.value = dataUrl;
+    avatarChanged.value = true;
+    profileError.value = '';
+  } catch (err) {
+    if (err instanceof Error && err.message.includes('取消')) return;
+    uni.showToast({
+      title: err instanceof Error ? err.message : '换头像失败',
+      icon: 'none',
+    });
+  }
+}
+
+async function saveProfile(): Promise<void> {
+  if (savingProfile.value) return;
+  profileError.value = '';
+
+  const name = nickname.value.trim();
+  if (!name) {
+    profileError.value = '昵称不能为空';
+    return;
+  }
+  if (name.length > 24) {
+    profileError.value = '昵称最多 24 个字符';
+    return;
+  }
+
+  savingProfile.value = true;
+  try {
+    const user = await updateProfile({
+      displayName: name,
+      // 没换过头像就不重复传整张图
+      avatar: avatarChanged.value ? avatar.value : null,
+    });
+    session.value = getSession();
+    nickname.value = user.displayName;
+    avatar.value = user.avatar || '';
+    avatarChanged.value = false;
+    uni.showToast({ title: '已保存', icon: 'success' });
+  } catch (err) {
+    profileError.value = err instanceof Error ? err.message : '保存失败';
+  } finally {
+    savingProfile.value = false;
+  }
+}
+
+async function savePassword(): Promise<void> {
+  if (savingPassword.value) return;
+  passwordError.value = '';
+
+  if (!passwordForm.current) {
+    passwordError.value = '请输入当前密码';
+    return;
+  }
+  if (passwordForm.next.length < 8) {
+    passwordError.value = '新密码至少 8 位';
+    return;
+  }
+  if (passwordForm.next !== passwordForm.confirm) {
+    passwordError.value = '两次输入的新密码不一致';
+    return;
+  }
+  if (passwordForm.next === passwordForm.current) {
+    passwordError.value = '新密码不能和当前密码一样';
+    return;
+  }
+
+  savingPassword.value = true;
+  try {
+    await changePassword(passwordForm.current, passwordForm.next);
+    passwordForm.current = '';
+    passwordForm.next = '';
+    passwordForm.confirm = '';
+    uni.showToast({ title: '密码已修改', icon: 'success' });
+  } catch (err) {
+    passwordError.value = err instanceof Error ? err.message : '修改失败';
+  } finally {
+    savingPassword.value = false;
+  }
+}
+</script>
+
+<template>
+  <view class="page account-page">
+    <view class="section-title">
+      <text>头像</text>
+    </view>
+    <view class="card avatar-card">
+      <view class="avatar-wrap" @click="chooseAvatar">
+        <image v-if="avatar" class="avatar" :src="avatar" mode="aspectFill" />
+        <view v-if="!avatar" class="avatar avatar--empty">
+          <text class="avatar__upload">上传头像</text>
+        </view>
+        <view v-if="avatar" class="avatar__overlay">上传头像</view>
+      </view>
+      <view class="avatar-card__text">
+        <view class="avatar-card__title">
+          {{ session?.user.displayName || session?.user.username || '—' }}
+        </view>
+        <view class="avatar-card__sub">@{{ session?.user.username }}</view>
+      </view>
+    </view>
+
+    <view class="section-title">
+      <text>基本信息</text>
+    </view>
+    <view class="card">
+      <view class="field">
+        <view class="field__head">
+          <text class="field__label">昵称</text>
+          <text v-if="showNicknameHint" class="field__hint">{{ nicknameCount }}/24 字</text>
+        </view>
+        <input
+          v-model="nickname"
+          class="field__input"
+          placeholder="给自己起个名字"
+          :maxlength="24"
+          @focus="nicknameFocused = true"
+          @blur="nicknameFocused = false"
+        />
+      </view>
+      <view class="field">
+        <text class="field__label">用户名</text>
+        <view class="field__value">@{{ session?.user.username }}</view>
+      </view>
+
+      <view v-if="profileError" class="error">{{ profileError }}</view>
+      <view :class="['btn', savingProfile ? 'btn--busy' : '']" @click="saveProfile">
+        {{ savingProfile ? '保存中…' : '保存' }}
+      </view>
+    </view>
+
+    <view class="section-title">
+      <text>修改密码</text>
+    </view>
+    <view class="card">
+      <view class="field">
+        <text class="field__label">当前密码</text>
+        <input
+          v-model="passwordForm.current"
+          class="field__input"
+          password
+          placeholder="输入现在的密码"
+          :maxlength="72"
+          autocomplete="current-password"
+        />
+      </view>
+      <view class="field">
+        <view class="field__head">
+          <text class="field__label">新密码</text>
+          <text
+            v-if="showPasswordHint"
+            :class="['field__hint', nextPasswordLength >= 8 ? 'field__hint--ok' : '']"
+          >
+            已输入 {{ nextPasswordLength }} 位 · 至少 8 位
+          </text>
+        </view>
+        <input
+          v-model="passwordForm.next"
+          class="field__input"
+          password
+          placeholder="至少 8 位"
+          :maxlength="72"
+          autocomplete="new-password"
+          @focus="passwordFocused = true"
+          @blur="passwordFocused = false"
+        />
+      </view>
+      <view class="field">
+        <view class="field__head">
+          <text class="field__label">确认新密码</text>
+          <text v-if="confirmMismatch" class="field__hint field__hint--warn">两次输入不一致</text>
+        </view>
+        <input
+          v-model="passwordForm.confirm"
+          class="field__input"
+          password
+          placeholder="再输一次新密码"
+          :maxlength="72"
+          autocomplete="new-password"
+        />
+      </view>
+
+      <view v-if="passwordError" class="error">{{ passwordError }}</view>
+      <view :class="['btn', savingPassword ? 'btn--busy' : '']" @click="savePassword">
+        {{ savingPassword ? '提交中…' : '修改密码' }}
+      </view>
+    </view>
+
+  </view>
+</template>
+
+<style>
+.account-page {
+  padding-bottom: 80rpx;
+}
+
+.avatar-card {
+  display: flex;
+  align-items: center;
+}
+
+.avatar-wrap {
+  position: relative;
+  flex: none;
+  width: 128rpx;
+  height: 128rpx;
+  margin-right: 24rpx;
+  border-radius: 50%;
+  overflow: hidden;
+  background: #e8d5ae;
+}
+
+.avatar {
+  display: block;
+  width: 100%;
+  height: 100%;
+}
+
+.avatar--empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #e8d5ae;
+}
+
+.avatar__upload {
+  font-size: 21rpx;
+  line-height: 1.3;
+  color: #9a6514;
+  letter-spacing: 1rpx;
+}
+
+.avatar__overlay {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 6rpx 0;
+  background: rgba(58, 43, 22, 0.55);
+  color: #fff8e6;
+  font-size: 19rpx;
+  line-height: 1.4;
+  text-align: center;
+}
+
+.avatar-card__text {
+  flex: 1;
+  min-width: 0;
+}
+
+.avatar-card__title {
+  font-size: 32rpx;
+  font-weight: 600;
+  color: #3a2b16;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.avatar-card__sub {
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  color: #9a8055;
+}
+
+.field {
+  padding: 22rpx 0;
+  border-bottom: 1rpx solid #f0e4ca;
+}
+
+.field:last-of-type {
+  border-bottom: none;
+}
+
+.field__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.field__label {
+  font-size: 24rpx;
+  color: #826b47;
+}
+
+.field__hint {
+  font-size: 22rpx;
+  color: #a08a5f;
+}
+
+.field__hint--ok {
+  color: #9a6514;
+}
+
+.field__hint--warn {
+  color: #b8433a;
+}
+
+.field__input {
+  margin-top: 10rpx;
+  font-size: 30rpx;
+  height: 44rpx;
+  line-height: 44rpx;
+}
+
+.field__value {
+  margin-top: 10rpx;
+  font-size: 30rpx;
+  color: #9a8055;
+}
+
+.error {
+  margin: 20rpx 0 0;
+  padding: 16rpx 20rpx;
+  border-radius: 16rpx;
+  background: #fbe9e4;
+  color: #b8433a;
+  font-size: 23rpx;
+  line-height: 1.5;
+}
+
+.btn {
+  margin-top: 28rpx;
+  padding: 24rpx 0;
+  border-radius: 999rpx;
+  background: #3a2b16;
+  color: #ffffff;
+  text-align: center;
+  font-size: 29rpx;
+}
+
+.btn--busy {
+  opacity: 0.6;
+}
+</style>

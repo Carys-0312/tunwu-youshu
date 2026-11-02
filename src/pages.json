@@ -1,0 +1,124 @@
+{
+  "pages": [
+    {
+      "path": "pages/items/index",
+      "style": {
+        "navigationBarTitleText": "管家"
+      }
+    },
+    {
+      "path": "pages/dashboard/index",
+      "style": {
+        "navigationBarTitleText": "库存"
+      }
+    },
+    {
+      "path": "pages/shopping/index",
+      "style": {
+        "navigationBarTitleText": "待购"
+      }
+    },
+    {
+      "path": "pages/profile/index",
+      "style": {
+        "navigationBarTitleText": "我的"
+      }
+    },
+    {
+      "path": "pages/login/index",
+      "style": {
+        "navigationBarTitleText": "登录"
+      }
+    },
+    {
+      "path": "pages/account/index",
+      "style": {
+        "navigationBarTitleText": "个人信息"
+      }
+    },
+    {
+      "path": "pages/onboarding/index",
+      "style": {
+        "navigationBarTitleText": "认识小松鼠"
+      }
+    },
+    {
+      "path": "pages/capture/index",
+      "style": {
+        "navigationBarTitleText": "拍照入库"
+      }
+    },
+    {
+      "path": "pages/category/index",
+      "style": {
+        "navigationBarTitleText": "库存"
+      }
+    },
+    {
+      "path": "pages/low-stock/index",
+      "style": {
+        "navigationBarTitleText": "库存偏低"
+      }
+    },
+    {
+      "path": "pages/assistant/index",
+      "style": {
+        "navigationBarTitleText": "小囤"
+      }
+    },
+    {
+      "path": "pages/pet-settings/index",
+      "style": {
+        "navigationBarTitleText": "管家设置"
+      }
+    },
+    {
+      "path": "pages/item-detail/index",
+      "style": {
+        "navigationBarTitleText": "物品详情"
+      }
+    }
+  ],
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "囤物有数",
+    "navigationBarBackgroundColor": "#fdf6e6",
+    "backgroundColor": "#fdf6e6"
+  },
+  "tabBar": {
+    "color": "#a08a5f",
+    "selectedColor": "#9a6514",
+    "backgroundColor": "#ffffff",
+    "borderStyle": "white",
+    "iconWidth": "30px",
+    "height": "56px",
+    "fontSize": "11px",
+    "spacing": "2px",
+    "list": [
+      {
+        "pagePath": "pages/items/index",
+        "text": "管家",
+        "iconPath": "static/tabbar/tab-butler-lg.png",
+        "selectedIconPath": "static/tabbar/tab-butler-lg-active.png"
+      },
+      {
+        "pagePath": "pages/dashboard/index",
+        "text": "库存",
+        "iconPath": "static/tabbar/tab-inventory-lg.png",
+        "selectedIconPath": "static/tabbar/tab-inventory-lg-active.png"
+      },
+      {
+        "pagePath": "pages/shopping/index",
+        "text": "待购",
+        "iconPath": "static/tabbar/tab-shopping-lg.png",
+        "selectedIconPath": "static/tabbar/tab-shopping-lg-active.png"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的",
+        "iconPath": "static/tabbar/tab-profile-lg.png",
+        "selectedIconPath": "static/tabbar/tab-profile-lg-active.png"
+      }
+    ]
+  }
+}
