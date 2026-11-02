@@ -36,6 +36,8 @@
         "distribute" : {
             /* android打包配置 */
             "android" : {
+                /* 上线初期走公网 HTTP，Android 9+ 默认禁止明文请求，这里放开；上 HTTPS 后可关掉 */
+                "usesCleartextTraffic" : true,
                 "permissions" : [
                     "<uses-permission android:name=\"android.permission.INTERNET\"/>",
                     "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",
