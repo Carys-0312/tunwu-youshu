@@ -84,6 +84,12 @@ def draw_shopping(pen: Pen):
     pen.arc((27, 17, 54, 44), 180, 360)
 
 
+def draw_report(pen: Pen):
+    """月报：一块面板 + 一条上扬的折线。"""
+    pen.rrect((14, 15, 67, 67))
+    pen.line([(23, 51), (34, 39), (45, 46), (58, 28)])
+
+
 def draw_profile(pen: Pen):
     """我的：人像。"""
     pen.circle((28, 13, 53, 38))
@@ -93,8 +99,14 @@ def draw_profile(pen: Pen):
 ICONS = {
     "items": draw_items,
     "dashboard": draw_dashboard,
+    "report": draw_report,
     "shopping": draw_shopping,
     "profile": draw_profile,
+}
+
+# 个别图标要跟现有 tabBar 配色对齐（pages.json 的 color / selectedColor）
+COLOR_OVERRIDES = {
+    "report": ("#a08a5f", "#9a6514"),
 }
 
 
@@ -109,8 +121,9 @@ def render(icon, color):
 def main():
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     for name, icon in ICONS.items():
-        render(icon, COLOR_IDLE).save(OUT_DIR / f"tab-{name}.png")
-        render(icon, COLOR_ACTIVE).save(OUT_DIR / f"tab-{name}-active.png")
+        idle, active = COLOR_OVERRIDES.get(name, (COLOR_IDLE, COLOR_ACTIVE))
+        render(icon, idle).save(OUT_DIR / f"tab-{name}.png")
+        render(icon, active).save(OUT_DIR / f"tab-{name}-active.png")
     print(f"已生成 {len(ICONS) * 2} 张图标 → {OUT_DIR}")
 
 

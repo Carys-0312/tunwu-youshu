@@ -18,6 +18,7 @@ export interface Item {
   /** 每件（每份）热量 kcal；药品、日用品等没有热量的为 null */
   calories: number | null;
   is_shared: 0 | 1;
+  /** 服务端 item 表有 NOT NULL 的 status 列，保留字段；客户端已去掉归档，统一写 active */
   status: ItemStatus;
   created_at: string;
 }
@@ -67,7 +68,7 @@ export interface Reminder {
   type: ReminderType;
   target_id: ID;
   fire_at: string;
-  channel: 'local' | 'ics';
+  channel: 'local' | 'system' | 'ics';
   status: ReminderStatus;
 }
 
@@ -101,6 +102,8 @@ export interface InventoryRow {
   expiryDate: string | null;
   /** 距今天数，负数表示已过期 */
   daysLeft: number | null;
+  /** 最近一批食物自身的总保质期天数，用来推荐默认提醒时间 */
+  shelfLifeDays: number | null;
   isLowStock: boolean;
 }
 

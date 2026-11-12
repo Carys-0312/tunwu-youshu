@@ -13,6 +13,7 @@ import { createDriver, type DbDriver } from './driver';
 import { buildSeedRows } from './seed';
 import { TABLES } from './schema';
 import { addDays, addMonths, daysFromToday, nowStamp } from '@/utils/date';
+import { batchShelfLifeDays } from '@/utils/reminder-policy';
 import { displayCategory } from '@/constants/categories';
 
 let driver: DbDriver | null = null;
@@ -99,6 +100,44 @@ async function migrateFrozenCategory(target: DbDriver): Promise<void> {
   await target.putMany('schema_meta', [{ key: FROZEN_CATEGORY_MIGRATION, value: nowStamp() }]);
 }
 
+/**
+ * 早期入库时只有填了日期才建批次，没填日期的物品没有批次，
+ * 于是「用掉 1」只扣数量、不写消耗流水，月报日历也就看不到它。
+ * 这里给所有缺批次的物品补一个空日期批次，让每次消耗都能落到批次上。
+ */
+const ITEM_BATCH_MIGRATION = 'migrated_item_batch_v1';
+
+/** 给缺批次的物品补一个空日期批次；同步、恢复备份后也会调用 */
+async function ensureItemBatches(target: DbDriver): Promise<void> {
+  const [items, batches] = await Promise.all([
+    target.getAll<Item>('item'),
+    target.getAll<Batch>('batch'),
+  ]);
+  const itemsWithBatch = new Set(batches.map((batch) => batch.item_id));
+  const missing = items.filter((item) => !itemsWithBatch.has(item.id));
+
+  if (missing.length) {
+    const rows: Batch[] = missing.map((item) => ({
+      id: makeId('batch'),
+      item_id: item.id,
+      production_date: null,
+      expiry_date: null,
+      opened_at: null,
+      pao_months: null,
+      quantity: item.quantity,
+    }));
+    await target.putMany('batch', rows.map((row) => ({ ...row })));
+  }
+}
+
+async function migrateItemBatch(target: DbDriver): Promise<void> {
+  const meta = await target.getAll<{ key: string; value: string }>('schema_meta');
+  if (meta.some((row) => row.key === ITEM_BATCH_MIGRATION)) return;
+
+  await ensureItemBatches(target);
+  await target.putMany('schema_meta', [{ key: ITEM_BATCH_MIGRATION, value: nowStamp() }]);
+}
+
 /** 应用启动时调用一次：建表 → 空库灌假数据 → 老数据迁移 */
 export async function initDatabase(): Promise<void> {
   if (driver) return;
@@ -107,6 +146,7 @@ export async function initDatabase(): Promise<void> {
   await seedIfEmpty(next);
   await migrateStoredData(next);
   await migrateFrozenCategory(next);
+  await migrateItemBatch(next);
   driver = next;
 }
 
@@ -117,6 +157,8 @@ export async function resetDatabase(): Promise<void> {
     await target.clear(table);
   }
   await writeSeed(target);
+  // 演示数据里不是每件物品都有批次，重置后补一次，保证开封和消耗都能记录
+  await migrateItemBatch(target);
 }
 
 /** 备份用：把所有表原样读出来 */
@@ -141,6 +183,8 @@ export async function replaceAllTables(
       await target.putMany(table, rows);
     }
   }
+  // 旧备份/旧同步快照里可能还有没批次的物品，恢复后补上
+  await ensureItemBatches(target);
 }
 
 /** 批次的实际到期日：优先 expiry_date，其次 开封日 + 开封后保质期 */
@@ -172,15 +216,16 @@ export async function loadInventory(): Promise<InventoryRow[]> {
   }
 
   return items
-    .filter((item) => item.status === 'active')
     .map<InventoryRow>((item) => {
-      const batch = nearest.get(item.id);
+      // 数量为 0（已经用完）时不再参与临期判断，避免已用完的东西还弹过期提醒
+      const batch = item.quantity > 0 ? nearest.get(item.id) : undefined;
       const expiryDate = batch ? effectiveExpiry(batch) : null;
       return {
         item,
         locationName: (item.location_id && locationName.get(item.location_id)) || '未归类',
         expiryDate,
         daysLeft: expiryDate ? daysFromToday(expiryDate) : null,
+        shelfLifeDays: batch ? batchShelfLifeDays(batch) : null,
         isLowStock: item.threshold > 0 && item.quantity <= item.threshold,
       };
     })
@@ -233,6 +278,173 @@ export async function setShoppingStatus(id: string, status: ShoppingItem['status
   await db().putMany('shopping_item', [{ ...row, status }]);
 }
 
+/**
+ * 回库记账存在 schema_meta 里（key = shopping_restock:<待购 id>），
+ * 表结构不用改；撤销「买好」时按这条记录把库存和流水还原。
+ */
+const RESTOCK_META_PREFIX = 'shopping_restock:';
+
+interface RestockRecord {
+  itemId: string;
+  qty: number;
+  batchId: string;
+  consumptionId: string;
+}
+
+export interface BuyShoppingResult {
+  /** 是否真的回库了（手动条目、或用户选了只标记，都是 false） */
+  restocked: boolean;
+  qty: number;
+  /** 回库后的库存件数；没回库为 null */
+  stockAfter: number | null;
+  unit: string | null;
+}
+
+/**
+ * 勾选「买好」：选择回库时数量加回库存，建一个无日期批次并记一条负数流水（补货），
+ * 同时把这次回库记进 schema_meta，供「撤销买好」还原。
+ */
+export async function buyShoppingItem(id: string, restock: boolean): Promise<BuyShoppingResult> {
+  const target = db();
+  const rows = await target.getAll<ShoppingItem>('shopping_item');
+  const row = rows.find((item) => item.id === id);
+  if (!row) throw new Error('找不到待购条目');
+
+  const qty = Math.max(1, Math.trunc(row.qty));
+  let restocked = false;
+  let stockAfter: number | null = null;
+  let unit: string | null = null;
+
+  if (restock && row.item_id) {
+    const items = await target.getAll<Item>('item');
+    const item = items.find((entry) => entry.id === row.item_id);
+    if (item) {
+      const batchId = makeId('batch');
+      const consumptionId = makeId('cons');
+      const batch: Batch = {
+        id: batchId,
+        item_id: item.id,
+        production_date: null,
+        expiry_date: null,
+        opened_at: null,
+        pao_months: null,
+        quantity: qty,
+      };
+      const record: Consumption = {
+        id: consumptionId,
+        batch_id: batchId,
+        delta: -qty,
+        source: 'manual',
+        created_at: nowStamp(),
+      };
+      stockAfter = item.quantity + qty;
+      unit = item.unit;
+      await target.putMany('batch', [{ ...batch }]);
+      await target.putMany('consumption', [{ ...record }]);
+      await target.putMany('item', [{ ...item, quantity: stockAfter }]);
+      const meta: RestockRecord = { itemId: item.id, qty, batchId, consumptionId };
+      await target.putMany('schema_meta', [
+        { key: `${RESTOCK_META_PREFIX}${row.id}`, value: JSON.stringify(meta) },
+      ]);
+      restocked = true;
+    }
+  }
+
+  await target.putMany('shopping_item', [{ ...row, status: 'done' }]);
+  return { restocked, qty, stockAfter, unit };
+}
+
+/** 「已买」放回待购；如果这条回库过，同时把库存扣回去并删掉补货流水 */
+export async function restoreShoppingItem(id: string): Promise<{ reversed: boolean }> {
+  const target = db();
+  const rows = await target.getAll<ShoppingItem>('shopping_item');
+  const row = rows.find((item) => item.id === id);
+  if (!row) return { reversed: false };
+
+  const metaKey = `${RESTOCK_META_PREFIX}${id}`;
+  const metaRow = (await target.getAll<{ key: string; value: string }>('schema_meta')).find(
+    (entry) => entry.key === metaKey,
+  );
+  let reversed = false;
+
+  if (metaRow) {
+    try {
+      const record = JSON.parse(metaRow.value) as RestockRecord;
+      const items = await target.getAll<Item>('item');
+      const item = items.find((entry) => entry.id === record.itemId);
+      if (item) {
+        await target.putMany('item', [
+          { ...item, quantity: Math.max(0, item.quantity - record.qty) },
+        ]);
+      }
+      await target.deleteMany('batch', [record.batchId]);
+      await target.deleteMany('consumption', [record.consumptionId]);
+      reversed = true;
+    } catch (err) {
+      // 记录坏了就只放回清单，不动库存
+      console.warn('[shopping] 回库记录解析失败', err);
+    }
+    await target.deleteMany('schema_meta', [metaKey]);
+  }
+
+  await target.putMany('shopping_item', [{ ...row, status: 'pending' }]);
+  return { reversed };
+}
+
+/** 回库过的待购 id，「已买」列表据此显示「已回库」标记 */
+export async function loadRestockedShoppingIds(): Promise<Set<string>> {
+  const rows = await db().getAll<{ key: string; value: string }>('schema_meta');
+  return new Set(
+    rows
+      .map((entry) => entry.key)
+      .filter((key) => key.startsWith(RESTOCK_META_PREFIX))
+      .map((key) => key.slice(RESTOCK_META_PREFIX.length)),
+  );
+}
+
+export interface ShoppingDraft {
+  name: string;
+  qty: number;
+  section: string;
+}
+
+/** 手动添加待购；待购里已有同名条目就返回 false，不重复加 */
+export async function addManualShoppingItem(draft: ShoppingDraft): Promise<boolean> {
+  const target = db();
+  const name = draft.name.trim();
+  if (!name) return false;
+  const rows = await target.getAll<ShoppingItem>('shopping_item');
+  if (rows.some((row) => row.status === 'pending' && row.name.trim() === name)) return false;
+
+  const row: ShoppingItem = {
+    id: makeId('shop'),
+    item_id: null,
+    name,
+    qty: Math.max(1, Math.trunc(draft.qty)),
+    section: draft.section || '其他',
+    status: 'pending',
+  };
+  await target.putMany('shopping_item', [{ ...row }]);
+  return true;
+}
+
+export async function updateShoppingItem(
+  id: string,
+  patch: Partial<Pick<ShoppingItem, 'name' | 'qty' | 'section'>>,
+): Promise<void> {
+  const rows = await db().getAll<ShoppingItem>('shopping_item');
+  const row = rows.find((item) => item.id === id);
+  if (!row) throw new Error('找不到待购条目');
+  await db().putMany('shopping_item', [{ ...row, ...patch }]);
+}
+
+/** 删除待购条目；已回库的只删条目，库存不回退（想回退请先「放回待购」） */
+export async function deleteShoppingItem(id: string): Promise<void> {
+  const target = db();
+  await target.deleteMany('shopping_item', [id]);
+  await target.deleteMany('schema_meta', [`${RESTOCK_META_PREFIX}${id}`]);
+}
+
 export interface NewItemInput {
   name: string;
   category: string;
@@ -254,7 +466,7 @@ function makeId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`;
 }
 
-/** 新增一条物品；有日期时同时建一个批次 */
+/** 新增一条物品，同时建一个批次；没有日期也建，保证「用掉」能记到批次上 */
 export async function createItem(input: NewItemInput): Promise<string> {
   const id = makeId('item');
   const item: Item = {
@@ -274,18 +486,16 @@ export async function createItem(input: NewItemInput): Promise<string> {
   };
   await db().putMany('item', [{ ...item }]);
 
-  if (input.production_date || input.expiry_date || input.pao_months) {
-    const batch: Batch = {
-      id: makeId('batch'),
-      item_id: id,
-      production_date: input.production_date,
-      expiry_date: input.expiry_date,
-      opened_at: null,
-      pao_months: input.pao_months,
-      quantity: input.quantity,
-    };
-    await db().putMany('batch', [{ ...batch }]);
-  }
+  const batch: Batch = {
+    id: makeId('batch'),
+    item_id: id,
+    production_date: input.production_date,
+    expiry_date: input.expiry_date,
+    opened_at: null,
+    pao_months: input.pao_months,
+    quantity: input.quantity,
+  };
+  await db().putMany('batch', [{ ...batch }]);
 
   return id;
 }
@@ -301,9 +511,8 @@ export interface ConsumeResult {
   unit: string;
   /** 实际扣掉的数量（可能小于传入值，到 0 为止） */
   amount: number;
-  /** 扣完剩下的数量，0 表示已归档 */
+  /** 扣完剩下的数量，0 表示用完了 */
   remaining: number;
-  archived: boolean;
   /** 每个批次的扣减明细，撤销时原样加回去 */
   changes: ConsumeChange[];
   /** 本次写入的流水 id，撤销时删掉 */
@@ -336,32 +545,45 @@ async function ensureRestock(item: Item): Promise<{ id: string | null; pending: 
 }
 
 /**
- * 用掉若干件：先到期先用，减 item.quantity，归零时置 archived。
- * 没有批次的物品（入库时没填任何日期）只扣数量，不写消耗流水。
+ * 用掉若干件：先到期先用，减 item.quantity；归零后仍留在库存里，由用户决定是否加入待购。
+ * 每次消耗都会写一条流水；老数据缺批次时这里补一个，避免消耗记不到日历上。
  */
 export async function consumeItem(itemId: string, amount = 1): Promise<ConsumeResult> {
   const target = db();
   const items = await target.getAll<Item>('item');
   const item = items.find((row) => row.id === itemId);
   if (!item) throw new Error('找不到这个物品');
-  if (item.status !== 'active') throw new Error('这件已经归档了');
   if (item.quantity <= 0) throw new Error('库存已经是 0');
 
-  const take = Math.min(Math.max(1, Math.trunc(amount)), item.quantity);
-  const remaining = item.quantity - take;
-  const archived = remaining === 0;
+  const stockBefore = item.quantity;
+  const take = Math.min(Math.max(1, Math.trunc(amount)), stockBefore);
+  const remaining = stockBefore - take;
 
-  const updated: Item = { ...item, quantity: remaining, status: archived ? 'archived' : 'active' };
+  const updated: Item = { ...item, quantity: remaining };
   await target.putMany('item', [{ ...updated }]);
   const restock = await ensureRestock(updated);
 
-  const batches = (await target.getAll<Batch>('batch'))
+  let batches = (await target.getAll<Batch>('batch'))
     .filter((batch) => batch.item_id === itemId && batch.quantity > 0)
     .sort((a, b) => {
       const ae = effectiveExpiry(a) ?? '9999-12-31';
       const be = effectiveExpiry(b) ?? '9999-12-31';
       return ae.localeCompare(be);
     });
+
+  if (!batches.length) {
+    const batch: Batch = {
+      id: makeId('batch'),
+      item_id: itemId,
+      production_date: null,
+      expiry_date: null,
+      opened_at: null,
+      pao_months: null,
+      quantity: stockBefore,
+    };
+    await target.putMany('batch', [{ ...batch }]);
+    batches = [batch];
+  }
 
   const changes: ConsumeChange[] = [];
   const consumptionIds: string[] = [];
@@ -391,7 +613,6 @@ export async function consumeItem(itemId: string, amount = 1): Promise<ConsumeRe
     unit: item.unit,
     amount: take,
     remaining,
-    archived,
     changes,
     consumptionIds,
     restockId: restock.id,
@@ -399,15 +620,13 @@ export async function consumeItem(itemId: string, amount = 1): Promise<ConsumeRe
   };
 }
 
-/** 撤销一次 consumeItem：数量加回去、批次恢复、流水删掉、归档解除 */
+/** 撤销一次 consumeItem：数量加回去、批次恢复、流水删掉 */
 export async function undoConsume(result: ConsumeResult): Promise<void> {
   const target = db();
   const items = await target.getAll<Item>('item');
   const item = items.find((row) => row.id === result.itemId);
   if (item) {
-    await target.putMany('item', [
-      { ...item, quantity: item.quantity + result.amount, status: 'active' },
-    ]);
+    await target.putMany('item', [{ ...item, quantity: item.quantity + result.amount }]);
   }
 
   if (result.changes.length) {
@@ -513,14 +732,6 @@ export async function updateBatch(
   await db().putMany('batch', [{ ...batch, ...patch }]);
 }
 
-/** 归档 / 恢复；归档后不出现在库存列表 */
-export async function setItemArchived(itemId: string, archived: boolean): Promise<void> {
-  const rows = await db().getAll<Item>('item');
-  const item = rows.find((row) => row.id === itemId);
-  if (!item) return;
-  await db().putMany('item', [{ ...item, status: archived ? 'archived' : 'active' }]);
-}
-
 /** 给物品配照片或换照片；null 表示清掉 */
 export async function setItemImage(itemId: string, image: string | null): Promise<void> {
   const rows = await db().getAll<Item>('item');
@@ -583,6 +794,23 @@ export async function loadWeeklyStats(): Promise<WeeklyStats> {
       .filter((row) => row.created_at >= since)
       .reduce((sum, row) => sum + Math.max(0, row.quantity), 0),
   };
+}
+
+/** 月报需要的原始三张表；聚合逻辑在 services/monthly-report.ts */
+export interface ReportData {
+  items: Item[];
+  batches: Batch[];
+  consumptions: Consumption[];
+}
+
+export async function loadReportData(): Promise<ReportData> {
+  const target = db();
+  const [items, batches, consumptions] = await Promise.all([
+    target.getAll<Item>('item'),
+    target.getAll<Batch>('batch'),
+    target.getAll<Consumption>('consumption'),
+  ]);
+  return { items, batches, consumptions };
 }
 
 export async function loadLocations(): Promise<Location[]> {

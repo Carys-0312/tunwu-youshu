@@ -1,6 +1,6 @@
 <script setup lang="ts">
 /**
- * 个人信息：换头像、改昵称、改密码。
+ * 个人信息：换头像、改昵称、改密码、生成找回码。
  * 资料存在服务端账号里，登录同一账号的其他设备也能看到。
  */
 import { computed, reactive, ref } from 'vue';
@@ -8,6 +8,7 @@ import { onShow } from '@dcloudio/uni-app';
 import {
   changePassword,
   fetchMe,
+  generateRecoveryCode,
   getSession,
   updateProfile,
   type AuthSession,
@@ -24,6 +25,13 @@ const savingPassword = ref(false);
 const profileError = ref('');
 const passwordError = ref('');
 const passwordForm = reactive({ current: '', next: '', confirm: '' });
+
+// 找回码：用当前密码生成，明文只展示一次
+const recoveryCurrent = ref('');
+const recoveryCode = ref('');
+const issuingRecovery = ref(false);
+const recoveryError = ref('');
+const recoveryOpen = ref(false);
 
 // 输入时才出现的字数 / 规则提示
 const nicknameFocused = ref(false);
@@ -139,6 +147,34 @@ async function savePassword(): Promise<void> {
     savingPassword.value = false;
   }
 }
+
+async function issueRecoveryCode(): Promise<void> {
+  if (issuingRecovery.value) return;
+  recoveryError.value = '';
+
+  if (!recoveryCurrent.value) {
+    recoveryError.value = '请输入当前密码';
+    return;
+  }
+
+  issuingRecovery.value = true;
+  try {
+    recoveryCode.value = await generateRecoveryCode(recoveryCurrent.value);
+    recoveryCurrent.value = '';
+    recoveryOpen.value = true;
+  } catch (err) {
+    recoveryError.value = err instanceof Error ? err.message : '生成失败，请重试';
+  } finally {
+    issuingRecovery.value = false;
+  }
+}
+
+function copyRecoveryCode(): void {
+  uni.setClipboardData({
+    data: recoveryCode.value,
+    success: () => uni.showToast({ title: '找回码已复制', icon: 'none' }),
+  });
+}
 </script>
 
 <template>
@@ -248,6 +284,48 @@ async function savePassword(): Promise<void> {
       </view>
     </view>
 
+    <view class="section-title">
+      <text>找回密码</text>
+    </view>
+    <view class="card">
+      <view class="recovery-note">
+        忘记密码时，用找回码就能重设，不需要邮箱或短信。找回码只显示一次，生成新的以后旧码立即失效。
+      </view>
+      <view class="field">
+        <text class="field__label">当前密码</text>
+        <input
+          v-model="recoveryCurrent"
+          class="field__input"
+          password
+          placeholder="验证身份后生成"
+          :maxlength="72"
+          autocomplete="current-password"
+          @confirm="issueRecoveryCode"
+        />
+      </view>
+
+      <view v-if="recoveryError" class="error">{{ recoveryError }}</view>
+      <view :class="['btn', issuingRecovery ? 'btn--busy' : '']" @click="issueRecoveryCode">
+        {{ issuingRecovery ? '生成中…' : '生成新的找回码' }}
+      </view>
+    </view>
+
+    <view v-if="recoveryOpen" class="code-modal" @click="recoveryOpen = false">
+      <view class="code-sheet" @click.stop>
+        <view class="code-sheet__title">新的找回码</view>
+        <view class="code-sheet__desc">只显示这一次，旧找回码已经失效。</view>
+
+        <view class="code-box" @click="copyRecoveryCode">
+          <text class="code-box__text">{{ recoveryCode }}</text>
+          <view class="code-box__copy">复制</view>
+        </view>
+
+        <view class="code-sheet__warn">
+          建议截图保存。忘记密码时，用「用户名 + 这串码 + 新密码」重设。
+        </view>
+        <view class="btn" @click="recoveryOpen = false">我已保存</view>
+      </view>
+    </view>
   </view>
 </template>
 
@@ -369,6 +447,117 @@ async function savePassword(): Promise<void> {
   margin-top: 10rpx;
   font-size: 30rpx;
   color: #9a8055;
+}
+
+.recovery-note {
+  margin-top: 20rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 16rpx;
+  background: #faf4e8;
+  color: #8b7550;
+  font-size: 23rpx;
+  line-height: 1.65;
+}
+
+.code-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 3000;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 20px 16px;
+  background: rgba(46, 34, 18, 0.38);
+  backdrop-filter: blur(3px);
+}
+
+.code-sheet {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 420px;
+  padding: 24px 22px 20px;
+  border-radius: 20px;
+  background: #fffdf8;
+  box-shadow: 0 24px 60px rgba(46, 34, 18, 0.28);
+  animation: code-sheet-in 0.22s ease-out;
+}
+
+@keyframes code-sheet-in {
+  from {
+    opacity: 0;
+    transform: translateY(14px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+
+.code-sheet__title {
+  color: #3a2b16;
+  font-size: 18px;
+  font-weight: 600;
+}
+
+.code-sheet__desc {
+  margin-top: 5px;
+  color: #8b7550;
+  font-size: 12px;
+  line-height: 1.5;
+}
+
+.code-box {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 16px;
+  padding: 14px 12px 14px 16px;
+  border: 1px dashed #d7b06a;
+  border-radius: 12px;
+  background: #faf4e8;
+}
+
+.code-box__text {
+  flex: 1;
+  min-width: 0;
+  color: #3a2b16;
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 0.8px;
+  line-height: 1.45;
+  word-break: normal;
+}
+
+@media (min-width: 380px) {
+  .code-box__text {
+    font-size: 16px;
+    letter-spacing: 1px;
+  }
+}
+
+@media (max-width: 340px) {
+  .code-box__text {
+    font-size: 13px;
+    letter-spacing: 0.3px;
+  }
+}
+
+.code-box__copy {
+  flex: none;
+  padding: 6px 10px;
+  border-radius: 999px;
+  background: #3a2b16;
+  color: #fffdf8;
+  font-size: 11px;
+}
+
+.code-sheet__warn {
+  margin-top: 10px;
+  color: #b07a2a;
+  font-size: 10.5px;
+  line-height: 1.65;
 }
 
 .error {

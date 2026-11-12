@@ -1,16 +1,15 @@
 <script setup lang="ts">
 /**
- * 管家问答主体：角色 + 对话 + 输入框。
+ * 管家问答主体：对话 + 输入框。
+ * 3D 形象暂时从界面撤掉（组件和素材仍保留，后续想好怎么用再接回来）。
  *
- * 「管家」tab 和 /pages/assistant 深链页共用这一份，页面只负责传 active 和预置问题。
+ * 「管家」tab 和 /pages/assistant 深链页共用这一份，页面只负责传预置问题。
  */
-import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
+import { nextTick, onMounted, ref, watch } from 'vue';
 import { useInventoryStore } from '@/stores/inventory';
 import { usePersonaStore } from '@/stores/persona';
 import { loadWeeklyStats, type WeeklyStats } from '@/db/repo';
 import { askAssistant, type ChatTurn } from '@/services/assistant';
-import Pet3D from '@/components/Pet3D.vue';
-import type { PetMood } from '@/types/pet';
 
 interface Bubble {
   id: string;
@@ -23,8 +22,6 @@ interface Bubble {
 
 const props = withDefaults(
   defineProps<{
-    /** 页面可见时才转 3D，tab 切走、页面返回时传 false */
-    active: boolean;
     /** 深链带过来的问题，初始化完自动问 */
     preset?: string;
   }>(),
@@ -40,49 +37,7 @@ const input = ref('');
 const sending = ref(false);
 const bubbles = ref<Bubble[]>([]);
 const scrollInto = ref('');
-const mood = ref<PetMood>('idle');
-const inputFocused = ref(false);
-const tapLine = ref('');
-let moodTimer: ReturnType<typeof setTimeout> | null = null;
-let tapTimer: ReturnType<typeof setTimeout> | null = null;
 let seq = 0;
-
-const TAP_LINES = ['嗯？', '我在呢', '怎么啦', '戳我干嘛'];
-
-/** 鼠标在页面上时角色自己会跟着看；输入框聚焦时改成低头看键盘 */
-const gaze = computed(() => (inputFocused.value ? { x: 0, y: 0.9 } : null));
-
-function onPetTap(): void {
-  if (tapTimer) clearTimeout(tapTimer);
-  tapLine.value = TAP_LINES[Math.floor(Math.random() * TAP_LINES.length)];
-  tapTimer = setTimeout(() => {
-    tapLine.value = '';
-    tapTimer = null;
-  }, 1800);
-}
-
-/** 回答说完、出错后过几秒回到待机，别一直点头或一直抖 */
-function setMood(next: PetMood, backToIdleAfter = 0): void {
-  if (moodTimer) {
-    clearTimeout(moodTimer);
-    moodTimer = null;
-  }
-  mood.value = next;
-  if (backToIdleAfter > 0) {
-    moodTimer = setTimeout(() => {
-      mood.value = 'idle';
-      moodTimer = null;
-    }, backToIdleAfter);
-  }
-}
-
-const hint = computed(() => {
-  if (mood.value === 'thinking') return '正在翻库存…';
-  if (tapLine.value) return tapLine.value;
-  if (mood.value === 'error') return '没答上来，再问一次试试';
-  if (mood.value === 'speaking') return '找到了';
-  return bubbles.value.length ? '在呢' : '我守着你的库存';
-});
 
 onMounted(async () => {
   try {
@@ -106,13 +61,6 @@ function syncTitle(): void {
   uni.setNavigationBarTitle({ title: persona.name });
 }
 
-onUnmounted(() => {
-  if (moodTimer) clearTimeout(moodTimer);
-  if (tapTimer) clearTimeout(tapTimer);
-  moodTimer = null;
-  tapTimer = null;
-});
-
 function scrollToBottom(): void {
   void nextTick(() => {
     scrollInto.value = bubbles.value[bubbles.value.length - 1]?.id ?? '';
@@ -134,7 +82,6 @@ function historyBefore(replyId: string, question: string): ChatTurn[] {
 
 async function askInto(question: string, replyId: string): Promise<void> {
   sending.value = true;
-  setMood('thinking');
   try {
     const answer = await askAssistant(
       question,
@@ -144,13 +91,11 @@ async function askInto(question: string, replyId: string): Promise<void> {
       persona.toPersona(),
     );
     patch(replyId, { text: answer, state: undefined });
-    setMood('speaking', 2400);
   } catch (err) {
     patch(replyId, {
       text: err instanceof Error ? err.message : `${persona.name}出错了，稍后再问`,
       state: 'error',
     });
-    setMood('error', 2800);
   } finally {
     sending.value = false;
     scrollToBottom();
@@ -197,22 +142,6 @@ function openCapture(): void {
 
 <template>
   <view class="companion">
-    <!-- 角色占上半屏，聊天的第一行从它脚边浮上来 -->
-    <view :class="['stage', bubbles.length ? 'stage--compact' : '']">
-      <Pet3D
-        :weight="store.weight"
-        :active="props.active"
-        :mood="mood"
-        :gaze="gaze"
-        @tap="onPetTap"
-      />
-      <view class="stage__plate">
-        <view :class="['stage__dot', mood === 'thinking' ? 'stage__dot--busy' : '']"></view>
-        <text class="stage__name">{{ persona.name }}</text>
-        <text class="stage__hint">{{ hint }}</text>
-      </view>
-    </view>
-
     <view class="chat-wrap">
       <scroll-view
         class="chat"
@@ -269,8 +198,6 @@ function openCapture(): void {
         :placeholder="`问问${persona.name}库存…`"
         confirm-type="send"
         :disabled="sending"
-        @focus="inputFocused = true"
-        @blur="inputFocused = false"
         @confirm="send()"
       />
       <view
@@ -301,69 +228,12 @@ function openCapture(): void {
     linear-gradient(180deg, #faf1dc 0%, #fdf6e6 58%);
 }
 
-.stage {
-  position: relative;
-  flex: 0 0 46%;
-  min-height: 0;
-  transition: flex-basis 0.35s ease;
-}
-
-/* 开始聊之后角色缩一点，给气泡让地方 */
-.stage--compact {
-  flex-basis: 33%;
-}
-
-.stage__plate {
-  position: absolute;
-  left: 50%;
-  bottom: 26rpx;
-  display: flex;
-  align-items: center;
-  padding: 10rpx 24rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.78);
-  box-shadow: 0 4rpx 20rpx rgba(96, 72, 30, 0.07);
-  transform: translateX(-50%);
-  white-space: nowrap;
-}
-
-.stage__dot {
-  width: 12rpx;
-  height: 12rpx;
-  margin-right: 12rpx;
-  border-radius: 50%;
-  background: #9a6514;
-}
-
-.stage__dot--busy {
-  animation: pulse 1s infinite ease-in-out;
-}
-
-.stage__name {
-  font-size: 26rpx;
-  font-weight: 600;
-  color: #3a2b16;
-}
-
-.stage__hint {
-  margin-left: 14rpx;
-  font-size: 23rpx;
-  color: #7a633f;
-}
-
 .chat-wrap {
   position: relative;
   flex: 1;
   min-height: 0;
-  margin-top: -44rpx;
   z-index: 2;
-  /* 顶部透明，让气泡像是从角色脚边浮出来 */
-  background: linear-gradient(
-    180deg,
-    rgba(253, 246, 230, 0) 0%,
-    rgba(253, 246, 230, 0.92) 10%,
-    #fdf6e6 24%
-  );
+  background: #fdf6e6;
 }
 
 .chat {
@@ -375,8 +245,8 @@ function openCapture(): void {
 }
 
 .chat__pad {
-  /* 给右下角悬浮加号留出位置，最后一条消息不会被挡住 */
-  height: 150rpx;
+  /* 给右下角悬浮加号和浮起来的输入框留位置，最后一条消息不会被挡住 */
+  height: 264rpx;
 }
 
 .intro {
@@ -493,17 +363,27 @@ function openCapture(): void {
 }
 
 .composer {
+  /* 悬浮在当前高度：脱离文档流，聊天内容从下面滚过去 */
+  position: absolute;
+  left: 0;
+  right: 0;
+  /* 容器高度已经按 --window-bottom 扣过 tabBar（H5 里还含安全区），
+     这里不要再加 env(safe-area-inset-bottom)，否则 APK 会被抬高一段 */
+  bottom: 96rpx;
+  z-index: 3;
   display: flex;
   align-items: center;
-  padding: 16rpx 24rpx calc(16rpx + env(safe-area-inset-bottom));
-  background: #fdf6e6;
+  padding: 16rpx 24rpx;
+  /* 底部淡出，避免消息从输入框下面直接透出来 */
+  background: linear-gradient(180deg, rgba(253, 246, 230, 0) 0%, rgba(253, 246, 230, 0.94) 38%);
 }
 
 /* 拍照入库：右下角悬浮加号，和原来库存页的位置一致 */
 .fab {
   position: absolute;
   right: 40rpx;
-  bottom: calc(150rpx + env(safe-area-inset-bottom));
+  /* 跟着输入框一起上移，保持同一段间距 */
+  bottom: 230rpx;
   width: 104rpx;
   height: 104rpx;
   border-radius: 50%;
@@ -528,6 +408,7 @@ function openCapture(): void {
   border-radius: 999rpx;
   background: #ffffff;
   font-size: 28rpx;
+  box-shadow: 0 8rpx 24rpx rgba(96, 72, 30, 0.1);
 }
 
 .composer__send {
@@ -539,6 +420,7 @@ function openCapture(): void {
   background: #3a2b16;
   color: #ffffff;
   font-size: 28rpx;
+  box-shadow: 0 8rpx 24rpx rgba(58, 43, 22, 0.16);
 }
 
 .composer__send--off {

@@ -1,52 +1,54 @@
 <script setup lang="ts">
-import { computed, ref, watch } from 'vue';
-import { onHide, onShow } from '@dcloudio/uni-app';
-import Pet3D from '@/components/Pet3D.vue';
+import { computed, ref } from 'vue';
+import { onShow } from '@dcloudio/uni-app';
 import InventoryList from '@/components/InventoryList.vue';
 import { useInventoryStore } from '@/stores/inventory';
-import { usePersonaStore } from '@/stores/persona';
 import { DISPLAY_CATEGORIES, displayCategory } from '@/constants/categories';
 import { ensureReminderPermissionOnce, runReminderCheck, scheduleLocalReminders } from '@/services/reminders';
 import { describeDays } from '@/utils/date';
-import { categoryEmoji } from '@/utils/item-visual';
+import { categoryArt } from '@/utils/item-visual';
 
 const store = useInventoryStore();
-const persona = usePersonaStore();
-/** tab 页切走时 3D 要停，留着转既费电又没用 */
-const pageVisible = ref(true);
 
-const weightText = computed(() => store.weight.toFixed(1));
-/** 按每天 2000 kcal 折算够吃几天，给热量一个直观参照 */
-const daysOfFood = computed(() => Math.floor(store.stockCalories / 2000));
-
-/** 入库后体重涨了多少，飘一下再消失；用掉/过期回落不提示，免得叨叨 */
-const weightDelta = ref(0);
-let deltaTimer: ReturnType<typeof setTimeout> | null = null;
-watch(
-  () => store.weight,
-  (next, prev) => {
-    const diff = next - prev;
-    if (!(diff >= 0.05)) return;
-    weightDelta.value = Math.round(diff * 10) / 10;
-    if (deltaTimer) clearTimeout(deltaTimer);
-    deltaTimer = setTimeout(() => {
-      weightDelta.value = 0;
-    }, 2200);
-  },
-);
-
-const petStatus = computed(() => {
-  if (store.stockCalories > 0) {
-    return `库存 ${store.stockCalories} kcal · 约够吃 ${daysOfFood.value} 天`;
-  }
-  if (!store.items.length) return '库房是空的，它还饿着';
-  return '现有物品都没填热量，暂时不算进体重';
-});
 const lowStockItems = computed(() => store.items.filter((row) => row.isLowStock));
+const pendingShoppingCount = computed(
+  () => store.shopping.filter((item) => item.status === 'pending').length,
+);
 
 /** 库存浏览就在这一页：搜索时直接出物品，平时只出种类目录 */
 const keyword = ref('');
 const searching = computed(() => !!keyword.value.trim());
+
+/**
+ * 新入库的物资会「落」进对应分类卡：每次回到本页，对比上一次各类的件数，
+ * 有增长的类就短暂挂上 --fresh，让图标弹一下。第一次进页只记基线，不放动画。
+ */
+const freshCategories = ref<string[]>([]);
+let lastCategoryCounts: Map<string, number> | null = null;
+let freshTimer: ReturnType<typeof setTimeout> | null = null;
+
+function markFreshCategories(): void {
+  const counts = new Map<string, number>();
+  for (const row of store.items) {
+    const key = displayCategory(row.item);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+
+  if (lastCategoryCounts) {
+    const grown = [...counts.entries()]
+      .filter(([name, count]) => count > (lastCategoryCounts?.get(name) ?? 0))
+      .map(([name]) => name);
+    if (grown.length) {
+      freshCategories.value = grown;
+      if (freshTimer) clearTimeout(freshTimer);
+      freshTimer = setTimeout(() => {
+        freshCategories.value = [];
+        freshTimer = null;
+      }, 1900);
+    }
+  }
+  lastCategoryCounts = counts;
+}
 
 const shownItems = computed(() => {
   const q = keyword.value.trim().toLowerCase();
@@ -114,11 +116,15 @@ function openLowStock(): void {
   uni.navigateTo({ url: '/pages/low-stock/index' });
 }
 
+/** 待购从一级 Tab 降为二级页，入口固定在库存页顶部 */
+function openShopping(): void {
+  uni.navigateTo({ url: '/pages/shopping/index' });
+}
+
 onShow(async () => {
-  pageVisible.value = true;
   try {
     await store.init();
-    await persona.load();
+    markFreshCategories();
     // App 端第一次进来时申请一次通知权限，没有权限排了也弹不出来
     await ensureReminderPermissionOnce();
     // 不在提醒当天、夜间、每周额度用完时，内部会自行跳过
@@ -129,44 +135,33 @@ onShow(async () => {
     console.error(err);
   }
 });
-
-onHide(() => {
-  pageVisible.value = false;
-});
-
 </script>
 
 <template>
-  <view class="page page--flush">
-    <view class="hero">
-      <view class="hero__stage">
-        <Pet3D :weight="store.weight" :active="pageVisible" />
-      </view>
-      <view class="hero__info">
-        <view class="hero__name">{{ persona.name }}</view>
-        <view class="hero__weight">
-          {{ weightText }}<text class="hero__unit">体重</text>
-          <text v-if="weightDelta" class="hero__delta">+{{ weightDelta.toFixed(1) }}</text>
-        </view>
-        <view class="hero__status">{{ petStatus }}</view>
-        <view class="hero__meta">没填热量的物品不算进体重</view>
-      </view>
-    </view>
-
+  <view class="page">
     <view class="content">
       <view class="section-title">
         <text>分类</text>
         <text class="muted">{{ categoryGroups.length }} 类 · {{ store.items.length }} 种</text>
       </view>
 
-      <view class="search">
-        <input
-          v-model="keyword"
-          class="search__input"
-          placeholder="搜名称、种类或储存方式"
-          confirm-type="search"
-        />
-        <text v-if="keyword" class="search__clear" @click="keyword = ''">清空</text>
+      <view class="toolbar">
+        <view class="search">
+          <input
+            v-model="keyword"
+            class="search__input"
+            placeholder="搜名称、种类或储存方式"
+            confirm-type="search"
+          />
+          <text v-if="keyword" class="search__clear" @click="keyword = ''">清空</text>
+        </view>
+        <view class="shopping-entry" @click="openShopping">
+          <text class="shopping-entry__icon">🧺</text>
+          <text class="shopping-entry__text">待购</text>
+          <text v-if="pendingShoppingCount" class="shopping-entry__count">
+            {{ pendingShoppingCount }}
+          </text>
+        </view>
       </view>
 
       <!-- 搜索时直接出物品，平时只出分类入口 -->
@@ -192,27 +187,33 @@ onHide(() => {
           <!-- 库存偏低单独一张，点进去是清单，再点物品看详情 -->
           <view class="cat-card cat-card--low" @click="openLowStock">
             <view class="cat-card__top">
-              <text class="cat-card__icon">🛒</text>
-              <text v-if="lowStockItems.length" class="cat-card__flag">该补了</text>
+              <image class="cat-card__icon" src="/static/art/cat-low.svg" mode="aspectFit" />
+              <view v-if="lowStockItems.length" class="cat-card__flag cat-card__flag--live">
+                <text>{{ lowStockItems.length }} 种该补</text>
+              </view>
             </view>
             <view class="cat-card__name">库存偏低</view>
-            <view class="cat-card__sub">
-              {{ lowStockItems.length ? `${lowStockItems.length} 种低于阈值` : '都还够用' }}
-            </view>
+            <view v-if="!lowStockItems.length" class="cat-card__sub">都还够用</view>
             <view class="cat-card__foot">查看列表 ›</view>
           </view>
 
           <view
             v-for="group in categoryGroups"
             :key="group.name"
-            class="cat-card"
+            :class="[
+              'cat-card',
+              freshCategories.includes(group.name) ? 'cat-card--fresh' : '',
+            ]"
             @click="openCategory(group.name)"
           >
             <view class="cat-card__top">
-              <text class="cat-card__icon">{{ categoryEmoji(group.name) }}</text>
-              <text v-if="group.lowCount" class="cat-card__flag cat-card__flag--warn">
-                {{ group.lowCount }} 种该补
-              </text>
+              <image class="cat-card__icon" :src="categoryArt(group.name)" mode="aspectFit" />
+              <view
+                v-if="group.lowCount"
+                class="cat-card__flag cat-card__flag--warn cat-card__flag--live"
+              >
+                <text>{{ group.lowCount }} 种该补</text>
+              </view>
             </view>
             <view class="cat-card__name">{{ group.name }}</view>
             <view class="cat-card__sub">{{ group.types }} 种 · {{ group.units }} 件</view>
@@ -230,116 +231,63 @@ onHide(() => {
 </template>
 
 <style>
-.page--flush {
-  padding: 0 0 220rpx;
-}
-
-/* 首屏：熊占满，体重信息压在下方，滚动后才是统计卡片 */
-.hero {
-  position: relative;
-  height: calc(100vh - var(--window-top, 0px) - var(--window-bottom, 0px));
-  min-height: 980rpx;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  background:
-    radial-gradient(70% 46% at 50% 24%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 72%),
-    radial-gradient(120% 70% at 50% 102%, #f2dfae 0%, rgba(242, 223, 174, 0) 62%),
-    linear-gradient(180deg, #faf1dc 0%, #fdf6e6 64%);
-}
-
-.hero__stage {
-  position: relative;
-  flex: 1;
-  min-height: 480rpx;
-}
-
-.hero__info {
-  padding: 0 48rpx 52rpx;
-}
-
-.hero__name {
-  margin-bottom: 12rpx;
-  font-size: 26rpx;
-  font-weight: 600;
-  letter-spacing: 0.12em;
-  color: #7a633f;
-}
-
-.hero__weight {
-  display: flex;
-  align-items: baseline;
-  font-size: 92rpx;
-  font-weight: 700;
-  line-height: 1;
-  letter-spacing: -0.02em;
-  color: #3a2b16;
-}
-
-.hero__delta {
-  margin-left: 16rpx;
-  font-size: 30rpx;
-  font-weight: 600;
-  color: #b8433a;
-  animation: weight-pop 2.2s ease-out;
-}
-
-@keyframes weight-pop {
-  0% {
-    opacity: 0;
-    transform: translateY(12rpx);
-  }
-  15% {
-    opacity: 1;
-    transform: translateY(0);
-  }
-  70% {
-    opacity: 1;
-    transform: translateY(-8rpx);
-  }
-  100% {
-    opacity: 0;
-    transform: translateY(-22rpx);
-  }
-}
-
-.hero__unit {
-  margin-left: 14rpx;
-  font-size: 26rpx;
-  font-weight: 500;
-  color: #7a633f;
-}
-
-.hero__status {
-  margin-top: 14rpx;
-  font-size: 26rpx;
-  color: #7a633f;
-}
-
-.hero__meta {
-  margin-top: 8rpx;
-  font-size: 22rpx;
-  color: #9a8055;
-}
-
-
-/* 分类区做成一张压在首屏下沿的「纸」，和 3D 区分开 */
+/* 分类区 */
 .content {
   position: relative;
-  margin-top: -28rpx;
-  padding: 40rpx 24rpx 24rpx;
-  border-radius: 40rpx 40rpx 0 0;
-  background: #fdf6e6;
-  box-shadow: 0 -16rpx 40rpx rgba(122, 99, 63, 0.1);
+}
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  margin-bottom: 20rpx;
 }
 
 .search {
+  flex: 1;
   display: flex;
   align-items: center;
   background: #ffffff;
   border-radius: 999rpx;
   padding: 0 28rpx;
-  margin-bottom: 20rpx;
+}
+
+/* 待购入口：库存页顶部按钮 */
+.shopping-entry {
+  display: flex;
+  align-items: center;
+  height: 76rpx;
+  margin-left: 16rpx;
+  padding: 0 24rpx;
+  background: #3a2b16;
+  border-radius: 999rpx;
+  box-shadow: 0 6rpx 16rpx rgba(58, 43, 22, 0.16);
+}
+
+.shopping-entry__icon {
+  font-size: 28rpx;
+  line-height: 1;
+  margin-right: 8rpx;
+}
+
+.shopping-entry__text {
+  font-size: 26rpx;
+  color: #ffffff;
+}
+
+.shopping-entry__count {
+  min-width: 32rpx;
+  height: 32rpx;
+  margin-left: 10rpx;
+  padding: 0 8rpx;
+  box-sizing: border-box;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 20rpx;
+  line-height: 1;
+  color: #3a2b16;
+  background: #f0c96a;
+  border-radius: 999rpx;
 }
 
 .search__input {
@@ -377,6 +325,17 @@ onHide(() => {
 .cat-card--low {
   background: linear-gradient(160deg, #fdf0d0 0%, #f9e3b4 100%);
   box-shadow: inset 0 0 0 1rpx rgba(193, 135, 30, 0.3);
+  animation: low-breathe 3.4s ease-in-out infinite;
+}
+
+@keyframes low-breathe {
+  0%,
+  100% {
+    box-shadow: inset 0 0 0 1rpx rgba(193, 135, 30, 0.3), 0 2rpx 12rpx rgba(96, 72, 30, 0.05);
+  }
+  50% {
+    box-shadow: inset 0 0 0 2rpx rgba(193, 135, 30, 0.58), 0 14rpx 34rpx rgba(193, 135, 30, 0.3);
+  }
 }
 
 .cat-card__top {
@@ -386,12 +345,101 @@ onHide(() => {
   min-height: 48rpx;
 }
 
+/* 物资线稿：一下一下地小跳，落地压扁、起跳拉长，像货架上的东西在蹦 */
 .cat-card__icon {
-  font-size: 40rpx;
-  line-height: 1.2;
+  width: 72rpx;
+  height: 72rpx;
+  transform-origin: 50% 100%;
+  animation: supply-float 1.9s ease-in-out infinite;
+  will-change: transform;
+}
+
+/* 错开相位，十张卡此起彼伏 */
+.cat-card:nth-child(2n) .cat-card__icon {
+  animation-delay: -0.5s;
+}
+
+.cat-card:nth-child(3n) .cat-card__icon {
+  animation-delay: -0.95s;
+}
+
+.cat-card:nth-child(5n) .cat-card__icon {
+  animation-delay: -1.45s;
+}
+
+@keyframes supply-float {
+  0%,
+  8% {
+    transform: translateY(5rpx) scale(1.06, 0.94);
+  }
+  20% {
+    transform: translateY(0) scale(0.97, 1.03);
+  }
+  38% {
+    transform: translateY(-26rpx) scale(0.98, 1.04);
+  }
+  50% {
+    transform: translateY(-30rpx) scale(1, 1);
+  }
+  66% {
+    transform: translateY(-14rpx) scale(0.99, 1.01);
+  }
+  78% {
+    transform: translateY(2rpx) scale(1.06, 0.94);
+  }
+  88% {
+    transform: translateY(-7rpx) scale(1, 1);
+  }
+  100% {
+    transform: translateY(5rpx) scale(1.06, 0.94);
+  }
+}
+
+/* 刚入库的类：物资从上方落进卡片，卡片描一圈暖光，2.2s 后恢复 */
+.cat-card--fresh {
+  animation: card-glow 2.2s ease-out both;
+}
+
+.cat-card--fresh .cat-card__icon {
+  animation:
+    supply-drop 0.85s cubic-bezier(0.18, 0.9, 0.24, 1) both,
+    supply-float 1.9s ease-in-out 0.85s infinite;
+}
+
+@keyframes supply-drop {
+  0% {
+    transform: translateY(-64rpx) scale(0.35) rotate(-8deg);
+    opacity: 0;
+  }
+  55% {
+    transform: translateY(10rpx) scale(1.15) rotate(3deg);
+    opacity: 1;
+  }
+  75% {
+    transform: translateY(-6rpx) scale(1.02) rotate(-1deg);
+  }
+  100% {
+    transform: translateY(5rpx) scale(1.06, 0.94) rotate(0deg);
+  }
+}
+
+@keyframes card-glow {
+  0% {
+    box-shadow: 0 2rpx 12rpx rgba(96, 72, 30, 0.05), 0 0 0 2rpx rgba(240, 201, 106, 0);
+  }
+  28% {
+    box-shadow: 0 14rpx 34rpx rgba(193, 135, 30, 0.3), 0 0 0 4rpx rgba(240, 201, 106, 0.75);
+  }
+  100% {
+    box-shadow: 0 2rpx 12rpx rgba(96, 72, 30, 0.05), 0 0 0 2rpx rgba(240, 201, 106, 0);
+  }
 }
 
 .cat-card__flag {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
   padding: 4rpx 12rpx;
   font-size: 20rpx;
   color: #c25a50;
@@ -402,6 +450,30 @@ onHide(() => {
 .cat-card__flag--warn {
   color: #8f5a08;
   background: rgba(193, 135, 30, 0.16);
+}
+
+/* 一道高光缓缓扫过标签，不做跳动，也不改变布局 */
+.cat-card__flag--live::after {
+  content: '';
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  width: 60%;
+  background: linear-gradient(100deg, transparent, rgba(255, 255, 255, 0.75), transparent);
+  transform: translateX(-160%) skewX(-18deg);
+  animation: flag-shine 2.8s ease-in-out infinite;
+  pointer-events: none;
+}
+
+@keyframes flag-shine {
+  0%,
+  55% {
+    transform: translateX(-160%) skewX(-18deg);
+  }
+  100% {
+    transform: translateX(260%) skewX(-18deg);
+  }
 }
 
 .cat-card__name {
@@ -432,6 +504,17 @@ onHide(() => {
 .cat-card__none {
   font-size: 22rpx;
   color: #c2ae85;
+}
+
+/* 系统开了「减弱动态效果」就全停，页面信息不依赖动画 */
+@media (prefers-reduced-motion: reduce) {
+  .cat-card__icon,
+  .cat-card--low,
+  .cat-card--fresh,
+  .cat-card--fresh .cat-card__icon,
+  .cat-card__flag--live::after {
+    animation: none !important;
+  }
 }
 
 </style>

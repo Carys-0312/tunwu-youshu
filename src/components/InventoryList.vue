@@ -37,6 +37,7 @@ function toast(title: string): void {
 }
 
 function expiryClass(row: InventoryRow): string {
+  if (row.item.quantity <= 0) return 'tag--plain';
   if (row.daysLeft === null) return 'tag--plain';
   if (row.daysLeft < 0) return 'tag--danger';
   if (row.daysLeft <= 7) return 'tag--warn';
@@ -44,6 +45,7 @@ function expiryClass(row: InventoryRow): string {
 }
 
 function expiryText(row: InventoryRow): string {
+  if (row.item.quantity <= 0) return '已用完';
   if (row.daysLeft === null) return '无保质期';
   return describeDays(row.daysLeft);
 }
@@ -52,7 +54,7 @@ function askRestock(result: ConsumeResult, row: InventoryRow): Promise<void> {
   return new Promise<void>((resolve) => {
     uni.showModal({
       title: '用完了',
-      content: `「${result.name}」数量已归零，已归档。要加入待购吗？`,
+      content: `「${result.name}」数量已归零，要加入待购吗？`,
       confirmText: '加入待购',
       cancelText: '不用了',
       success: (res) => {
@@ -78,7 +80,7 @@ async function consumeOne(row: InventoryRow): Promise<void> {
     const result = await store.consume(row.item.id, 1);
     startUndo(result);
 
-    if (result.archived) {
+    if (result.remaining === 0) {
       if (result.restockPending) toast('已用完，已在待购清单');
       else await askRestock(result, row);
     } else if (result.restockId) {
@@ -126,6 +128,7 @@ function openDetail(row: InventoryRow): void {
         <view :class="['tag', expiryClass(row)]">{{ expiryText(row) }}</view>
         <view v-if="row.isLowStock" class="tag tag--danger row__badge">库存低</view>
         <view
+          v-if="row.item.quantity > 0"
           :class="['consume', busyId === row.item.id ? 'consume--busy' : '']"
           @click.stop="consumeOne(row)"
         >

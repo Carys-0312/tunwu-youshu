@@ -49,6 +49,26 @@ export function categoryEmoji(category: string): string {
   return CATEGORY_ICONS[category] || '📦';
 }
 
+/**
+ * 分类卡片上的物资线稿：和登录页那排货箱同一套画风，
+ * 比 emoji 更能撑住整页的暖色基调。
+ */
+const CATEGORY_ART: Record<string, string> = {
+  饮品: '/static/art/cat-drink.svg',
+  水果: '/static/art/cat-fruit.svg',
+  食品: '/static/art/cat-food.svg',
+  冷冻: '/static/art/cat-frozen.svg',
+  药品: '/static/art/cat-medicine.svg',
+  日用品: '/static/art/cat-daily.svg',
+  调味: '/static/art/cat-seasoning.svg',
+  数码: '/static/art/cat-digital.svg',
+  其他: '/static/art/cat-other.svg',
+};
+
+export function categoryArt(category: string): string {
+  return CATEGORY_ART[category] || CATEGORY_ART['其他'];
+}
+
 export function itemEmoji(name: string, category: string): string {
   const text = (name || '').toLowerCase();
   for (const entry of KEYWORD_ICONS) {

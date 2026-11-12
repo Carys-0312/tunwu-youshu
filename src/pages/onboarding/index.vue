@@ -1,14 +1,13 @@
 <script setup lang="ts">
 /**
- * 初见小松鼠：新注册账号的第一次引导。
+ * 初见管家：新注册账号的第一次引导。
  *
  * 只做一件事——给管家起名字、挑性格，保存进本机的 pet_persona。
  * 只有注册成功后才会进来，已有账号登录直接回主页；之后可在「我的 → 我的管家」改。
+ * 3D 形象暂时不展示，组件和素材仍保留。
  */
 import { computed, reactive, ref } from 'vue';
-import { onHide, onLoad, onShow } from '@dcloudio/uni-app';
-import Pet3D from '@/components/Pet3D.vue';
-import { useInventoryStore } from '@/stores/inventory';
+import { onLoad, onShow } from '@dcloudio/uni-app';
 import { usePersonaStore } from '@/stores/persona';
 import { getSession, type AuthSession } from '@/services/auth';
 import { PERSONALITY_PRESETS } from '@/constants/personality';
@@ -19,11 +18,9 @@ import {
   type PersonalityId,
 } from '@/types/pet';
 
-const store = useInventoryStore();
 const persona = usePersonaStore();
 
 const session = ref<AuthSession | null>(null);
-const pageVisible = ref(true);
 const busy = ref(false);
 const error = ref('');
 let prefilled = false;
@@ -66,12 +63,6 @@ onLoad(() => {
 });
 
 onShow(async () => {
-  pageVisible.value = true;
-  try {
-    await store.init();
-  } catch (err) {
-    console.error(err);
-  }
   try {
     await persona.load(true);
   } catch (err) {
@@ -82,10 +73,6 @@ onShow(async () => {
   draft.name = persona.name || DEFAULT_PERSONA.name;
   draft.personality = persona.personality;
   draft.custom = persona.custom;
-});
-
-onHide(() => {
-  pageVisible.value = false;
 });
 
 function pick(id: PersonalityId): void {
@@ -145,19 +132,11 @@ function skip(): void {
       </view>
       <view class="welcome__title">
         先认识一下
-        <text class="welcome__title-strong">你的小松鼠</text>
+        <text class="welcome__title-strong">你的囤物管家</text>
       </view>
       <view class="welcome__sub">
         帮你记库存、盯临期，乱囤时还会念叨两句。
       </view>
-    </view>
-
-    <view class="stage">
-      <Pet3D :weight="store.weight" :active="pageVisible" />
-      <view class="stage__bubble">
-        我是{{ draft.name.trim() || '你的小松鼠' }}，以后请多关照
-      </view>
-      <view class="stage__hint">戳一戳，它会动</view>
     </view>
 
     <view class="card name-card">
@@ -169,7 +148,7 @@ function skip(): void {
         v-model="draft.name"
         class="name-input"
         :maxlength="PERSONA_NAME_MAX"
-        placeholder="给小松鼠起个名字"
+        placeholder="给管家起个名字"
         placeholder-class="name-input__ph"
       />
       <view class="suggestions">
@@ -235,7 +214,7 @@ function skip(): void {
         :class="['cta', busy || !canSave ? 'cta--off' : '']"
         @click="finish"
       >
-        {{ busy ? '正在记住…' : `就叫它「${draft.name.trim() || '小松鼠'}」` }}
+        {{ busy ? '正在记住…' : `就叫它「${draft.name.trim() || '管家'}」` }}
       </view>
       <view class="later" @click="skip">稍后再说，先用默认设定</view>
     </view>
@@ -295,42 +274,6 @@ function skip(): void {
   color: #826b47;
   font-size: 24rpx;
   line-height: 1.65;
-}
-
-.stage {
-  position: relative;
-  height: 350rpx;
-  margin: 2rpx 0 20rpx;
-  border-radius: 32rpx;
-  overflow: hidden;
-  background:
-    radial-gradient(52% 50% at 50% 42%, rgba(255, 255, 255, 0.95) 0%, rgba(255, 255, 255, 0) 74%),
-    linear-gradient(180deg, #fbf0d8 0%, #fdf6e6 70%);
-}
-
-.stage__bubble {
-  position: absolute;
-  top: 20rpx;
-  right: 20rpx;
-  max-width: 330rpx;
-  padding: 12rpx 18rpx;
-  border-radius: 20rpx 20rpx 6rpx 20rpx;
-  background: #ffffff;
-  box-shadow: 0 6rpx 20rpx rgba(96, 72, 30, 0.08);
-  color: #7a633f;
-  font-size: 21rpx;
-  line-height: 1.45;
-}
-
-.stage__hint {
-  position: absolute;
-  left: 22rpx;
-  bottom: 18rpx;
-  padding: 6rpx 14rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.65);
-  color: #9a8055;
-  font-size: 20rpx;
 }
 
 .card.name-card {

@@ -6,7 +6,6 @@ import { useConsumeUndo } from '@/composables/useConsumeUndo';
 import {
   addItemToShopping,
   loadItemDetail,
-  setItemArchived,
   setItemImage,
   updateBatch,
   type BatchView,
@@ -14,6 +13,7 @@ import {
 } from '@/db/repo';
 import { chooseAndPersistImage } from '@/services/item-image';
 import { describeDays, todayISO } from '@/utils/date';
+import { batchShelfLifeDays, recommendedLeadDays } from '@/utils/reminder-policy';
 import { itemEmoji } from '@/utils/item-visual';
 import { displayCategory } from '@/constants/categories';
 
@@ -78,6 +78,14 @@ function expiryClass(batch: BatchView): string {
   return 'tag--plain';
 }
 
+/** 这一批按自身保质期能推算出的默认提醒时间 */
+function batchReminderText(batch: BatchView): string {
+  const shelfLife = batchShelfLifeDays(batch);
+  const lead = recommendedLeadDays(shelfLife);
+  if (shelfLife === null || lead === null) return '';
+  return `按 ${shelfLife} 天保质期，默认提前 ${lead} 天`;
+}
+
 async function consumeOne(): Promise<void> {
   const current = detail.value;
   if (!current || busy.value) return;
@@ -87,10 +95,10 @@ async function consumeOne(): Promise<void> {
     startUndo(result);
     await load();
 
-    if (result.archived) {
+    if (result.remaining === 0) {
       if (result.restockPending) {
         toast('已用完，已在待购清单');
-      } else if (await confirm('用完了', '数量归零，已归档。要加入待购吗？', '加入待购', '不用了')) {
+      } else if (await confirm('用完了', '数量归零，要加入待购吗？', '加入待购', '不用了')) {
         await addItemToShopping(current.item.id);
         await load();
         toast('已加入待购');
@@ -150,28 +158,12 @@ async function applyPhoto(source: 'camera' | 'album'): Promise<void> {
   }
 }
 
-async function toggleArchive(): Promise<void> {
-  const current = detail.value;
-  if (!current) return;
-  const archiving = current.item.status === 'active';
-  if (archiving && !(await confirm('归档这件物品', '归档后不再出现在库存列表，可以随时恢复。', '归档'))) {
-    return;
-  }
-  try {
-    await setItemArchived(current.item.id, archiving);
-    await load();
-    toast(archiving ? '已归档' : '已恢复');
-  } catch {
-    toast('操作失败');
-  }
-}
-
 function changeExpiry(batch: BatchView, e: any): void {
   const value = String(e.detail.value);
   if (!value || value === batch.expiry) return;
   updateBatch(batch.id, { expiry_date: value })
     .then(load)
-    .then(() => toast('到期日已更新'))
+    .then(() => toast('保质期已更新'))
     .catch(() => toast('保存失败'));
 }
 
@@ -203,10 +195,7 @@ function markOpened(batch: BatchView): void {
       <view class="head">
         <view class="head__row">
           <view class="head__title">
-            <view class="head__name-row">
-              <view class="head__name">{{ detail.item.name }}</view>
-              <text v-if="detail.item.status === 'archived'" class="head__archived">已归档</text>
-            </view>
+            <view class="head__name">{{ detail.item.name }}</view>
             <view class="head__meta">{{ displayCategory(detail.item) }}</view>
             <view class="head__qty">
               {{ detail.item.quantity }}<text class="head__unit">{{ detail.item.unit }}</text>
@@ -248,12 +237,12 @@ function markOpened(batch: BatchView): void {
           <view class="batch__head">
             <text class="batch__qty">剩 {{ batch.quantity }}{{ detail.item.unit }}</text>
             <text :class="['tag', expiryClass(batch)]">
-              {{ batch.daysLeft === null ? '无到期日' : describeDays(batch.daysLeft) }}
+              {{ batch.daysLeft === null ? '无保质期' : describeDays(batch.daysLeft) }}
             </text>
           </view>
 
           <view class="batch__row">
-            <text class="batch__label">到期日</text>
+            <text class="batch__label">保质期</text>
             <picker mode="date" :value="batch.expiry || todayISO()" @change="changeExpiry(batch, $event)">
               <text class="batch__value">{{ batch.expiry ?? '未填写' }}</text>
             </picker>
@@ -262,6 +251,11 @@ function markOpened(batch: BatchView): void {
           <view class="batch__row">
             <text class="batch__label">生产日期</text>
             <text class="batch__value">{{ batch.production_date ?? '未填写' }}</text>
+          </view>
+
+          <view v-if="batchReminderText(batch)" class="batch__row">
+            <text class="batch__label">默认提醒</text>
+            <text class="batch__value">{{ batchReminderText(batch) }}</text>
           </view>
 
           <view class="batch__row">
@@ -288,16 +282,13 @@ function markOpened(batch: BatchView): void {
 
       <view class="actions">
         <view
-          v-if="detail.item.status === 'active'"
+          v-if="detail.item.quantity > 0"
           :class="['actions__btn', busy ? 'actions__btn--busy' : '']"
           @click="consumeOne"
         >
           用掉 1 {{ detail.item.unit }}
         </view>
         <view class="actions__btn actions__btn--ghost" @click="addToShoppingList">加入待购</view>
-        <view class="actions__btn actions__btn--ghost" @click="toggleArchive">
-          {{ detail.item.status === 'active' ? '归档' : '恢复归档' }}
-        </view>
       </view>
 
       <view v-if="undoState" class="undo-bar">
@@ -381,29 +372,12 @@ function markOpened(batch: BatchView): void {
   min-width: 0;
 }
 
-.head__name-row {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-}
-
 .head__name {
-  flex: 1;
-  min-width: 0;
   font-size: 38rpx;
   font-weight: 600;
   line-height: 1.3;
   word-break: normal;
   overflow-wrap: break-word;
-}
-
-.head__archived {
-  margin-left: 16rpx;
-  padding: 4rpx 16rpx;
-  border-radius: 999rpx;
-  background: rgba(255, 255, 255, 0.18);
-  font-size: 20rpx;
-  flex-shrink: 0;
 }
 
 .head__meta {

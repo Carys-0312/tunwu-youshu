@@ -21,7 +21,7 @@ import { MeshoptDecoder } from 'three/examples/jsm/libs/meshopt_decoder.module.j
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { loadPetModelBuffer } from '@/services/pet-model';
 import type { PetMood } from '@/types/pet';
-import { visualScale, WEIGHT_CAP } from '@/utils/weight';
+import { WEIGHT_CAP } from '@/utils/weight';
 
 const props = defineProps<{
   weight: number;
@@ -35,8 +35,8 @@ const emit = defineEmits<{ (e: 'tap'): void }>();
 
 const host = ref<any>(null);
 const ready = ref(false);
-/** 加载中 / 失败时显示的占位圆，和接模型之前的观感一致 */
-const fallbackScale = ref(visualScale(props.weight));
+/** 3D 失败时把原因显示出来，方便在别人的手机上定位问题 */
+const loadError = ref('');
 
 const hostId = `pet3d-${Math.random().toString(36).slice(2, 9)}`;
 
@@ -138,6 +138,22 @@ let liftV = 0;
 let pointerX = 0;
 let pointerY = 0;
 
+/** 手动拖动产生的额外旋转；松手后两秒半慢慢回到正面 */
+let userYaw = 0;
+let userPitch = 0;
+let userYawTarget = 0;
+let userPitchTarget = 0;
+let dragging = false;
+let dragPointerId: number | null = null;
+let dragStartX = 0;
+let dragStartY = 0;
+let dragMoved = 0;
+let returnToFrontAt = -1;
+
+/** 渲染循环心跳：安卓 WebView 切后台后 rAF 可能不恢复，靠看门狗把它拉起来 */
+let lastTickAt = 0;
+let watchdog: ReturnType<typeof setInterval> | null = null;
+
 /**
  * 空闲小动作。每种动作按进度 p（0..1）算姿态，tick 里统一叠加到身体和头上。
  * 除了原来的瞥一眼、歪头、抬头低头、小跳，还加了招手、摸头、摇尾巴、微笑、摇头。
@@ -178,12 +194,12 @@ interface Action {
 }
 
 let action: Action | null = null;
-let nextActionAt = 3.5;
+let nextActionAt = 2;
 
 function startAction(kind?: ActionKind): void {
   const picked = kind ?? ACTION_KINDS[Math.floor(Math.random() * ACTION_KINDS.length)];
   action = { kind: picked, start: elapsed, dur: ACTION_DUR[picked] };
-  nextActionAt = elapsed + ACTION_DUR[picked] + 3 + Math.random() * 5;
+  nextActionAt = elapsed + ACTION_DUR[picked] + 2.2 + Math.random() * 3.8;
 }
 
 function clamp(value: number, min: number, max: number): number {
@@ -204,7 +220,8 @@ function spring(
   return [value + nextVelocity * dt, nextVelocity];
 }
 
-function onPointerMove(event: PointerEvent): void {
+/** 记下手指/鼠标在容器里的相对位置，用来控制眼神 */
+function updateGaze(event: PointerEvent): void {
   if (!hostEl) return;
   const rect = hostEl.getBoundingClientRect();
   if (!rect.width || !rect.height) return;
@@ -212,16 +229,67 @@ function onPointerMove(event: PointerEvent): void {
   pointerY = clamp(((event.clientY - rect.top) / rect.height) * 2 - 1, -1, 1);
 }
 
-/** 戳一下：跳一下 + 甩头，页面可以监听 tap 再说句话 */
-function onPetTap(): void {
-  startAction('hop');
-  emit('tap');
+function onPointerDown(event: PointerEvent): void {
+  if (!hostEl) return;
+  dragging = true;
+  dragPointerId = event.pointerId;
+  dragStartX = event.clientX;
+  dragStartY = event.clientY;
+  dragMoved = 0;
+  returnToFrontAt = -1;
+  try {
+    hostEl.setPointerCapture?.(event.pointerId);
+  } catch {
+    // 个别 WebView 不支持捕获，后面的 move 事件照样走 window
+  }
+  // 手指按下去时顺便确认渲染循环还活着（切后台回来时 rAF 可能被暂停）
+  syncLoop();
+  updateGaze(event);
+}
+
+function onPointerMove(event: PointerEvent): void {
+  if (dragging && dragPointerId === event.pointerId) {
+    const dx = event.clientX - dragStartX;
+    const dy = event.clientY - dragStartY;
+    dragMoved += Math.abs(dx) + Math.abs(dy);
+    userYawTarget = clamp(userYawTarget + dx * 0.014, -1.3, 1.3);
+    userPitchTarget = clamp(userPitchTarget + dy * 0.007, -0.3, 0.4);
+    dragStartX = event.clientX;
+    dragStartY = event.clientY;
+  }
+  updateGaze(event);
+}
+
+function endDrag(event: PointerEvent, cancelled = false): void {
+  if (!dragging) return;
+  dragging = false;
+  dragPointerId = null;
+  try {
+    hostEl?.releasePointerCapture?.(event.pointerId);
+  } catch {
+    // ignore
+  }
+  if (!cancelled && dragMoved < 8) {
+    // 几乎没有移动 → 当作点击：跳一下，页面可以监听 tap 再说句话
+    startAction('hop');
+    emit('tap');
+  } else {
+    // 松手后停 2.5 秒再慢慢转回正面，让用户看清刚转到的角度
+    returnToFrontAt = elapsed + 2.5;
+  }
+}
+
+function onPointerUp(event: PointerEvent): void {
+  endDrag(event);
+}
+
+function onPointerCancel(event: PointerEvent): void {
+  endDrag(event, true);
 }
 
 watch(
   () => props.weight,
   (next) => {
-    fallbackScale.value = visualScale(next);
     targetScale = scaleFor(next);
     targetFat = fatFor(next);
     targetBelly = bellyInfluence(next);
@@ -263,6 +331,7 @@ function tick() {
   // 切后台回来时 delta 可能是几十秒，夹一下防止角色瞬移
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
+  lastTickAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
 
   if (pet) {
     const t = elapsed;
@@ -279,7 +348,7 @@ function tick() {
 
     // ---- 身体 ----
     let rotX = 0;
-    let rotY = 0.16 + Math.sin(t * 0.33) * 0.2;
+    let rotY = 0.16 + Math.sin(t * 0.46) * 0.26;
     let rotZ = Math.sin(t * 0.41 + 1.1) * 0.014;
     let scaleMul = 1;
     let liftTarget = 0;
@@ -380,8 +449,18 @@ function tick() {
     poseScale += (scaleMul - poseScale) * k;
     [lift, liftV] = spring(lift, liftV, liftTarget, dt, 150, 22);
 
-    pet.rotation.x = poseX;
-    pet.rotation.y = poseY;
+    // 手指拖动产生的旋转；松手 2.5 秒后慢慢转回正面
+    if (!dragging && returnToFrontAt > 0 && t > returnToFrontAt) {
+      userYawTarget = 0;
+      userPitchTarget = 0;
+      if (Math.abs(userYaw) < 0.01 && Math.abs(userPitch) < 0.01) returnToFrontAt = -1;
+    }
+    const dragEase = Math.min(1, dt * 9);
+    userYaw += (userYawTarget - userYaw) * dragEase;
+    userPitch += (userPitchTarget - userPitch) * dragEase;
+
+    pet.rotation.x = poseX + userPitch;
+    pet.rotation.y = poseY + userYaw;
     pet.rotation.z = poseZ;
     // 呼吸时上下浮一点，加上起跳的高度
     pet.position.y = lift + Math.sin(t * 1.35) * 0.006;
@@ -402,7 +481,7 @@ function tick() {
       if (age < 1.2) jiggle = Math.exp(-age * 5) * Math.sin(age * 22);
       else grewAt = -1;
     }
-    const breathe = 1 + Math.sin(t * 1.9) * 0.006;
+    const breathe = 1 + Math.sin(t * 1.9) * 0.01;
     const bodyScale = currentScale * breathe * poseScale * (1 + jiggle * 0.05);
     pet.scale.set(
       bodyScale * currentWidth,
@@ -431,9 +510,9 @@ function tick() {
       } else {
         // 待机：眼睛跟着鼠标（或页面指定的输入框）看
         const gaze = props.gaze ?? { x: pointerX, y: pointerY };
-        hYaw = clamp(gaze.x, -1, 1) * 0.34 + Math.sin(t * 0.27) * 0.05;
-        hPitch = clamp(gaze.y, -1, 1) * 0.16 + Math.sin(t * 0.21 + 1.2) * 0.02;
-        hRoll = Math.sin(t * 0.33 + 0.6) * 0.015;
+        hYaw = clamp(gaze.x, -1, 1) * 0.34 + Math.sin(t * 0.27) * 0.09;
+        hPitch = clamp(gaze.y, -1, 1) * 0.16 + Math.sin(t * 0.21 + 1.2) * 0.035;
+        hRoll = Math.sin(t * 0.33 + 0.6) * 0.03;
       }
 
       if (act && amp > 0) {
@@ -660,6 +739,67 @@ function disposeObject(root: THREE.Object3D) {
   });
 }
 
+/**
+ * 低端安卓机不一定能按「高性能 + 抗锯齿」建出 WebGL 上下文，
+ * 失败时依次降级重试；仍然失败就把错误抛给上层，显示静态小囤 + 原因。
+ */
+function webglSupport(): string {
+  const check = (name: 'webgl2' | 'webgl'): boolean => {
+    try {
+      const probe = document.createElement('canvas');
+      const ctx: any = probe.getContext(name);
+      if (!ctx) return false;
+      ctx.getExtension?.('WEBGL_lose_context')?.loseContext();
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  return `WebGL2=${check('webgl2') ? '有' : '无'} / WebGL1=${check('webgl') ? '有' : '无'}`;
+}
+
+function createRenderer(target: HTMLCanvasElement): THREE.WebGLRenderer {
+  const attempts: any[] = [
+    { canvas: target, alpha: true, antialias: true, powerPreference: 'high-performance' },
+    { canvas: target, alpha: true, antialias: false, powerPreference: 'default' },
+    { canvas: target, alpha: true, antialias: false },
+  ];
+  let lastError: unknown = null;
+  for (const options of attempts) {
+    try {
+      return new THREE.WebGLRenderer(options);
+    } catch (err) {
+      lastError = err;
+    }
+  }
+  const detail = lastError instanceof Error ? lastError.message : String(lastError ?? '');
+  throw new Error(`WebGL 初始化失败（${webglSupport()}）${detail ? `：${detail}` : ''}`);
+}
+
+/** 把异常压成一行短文案，显示在静态小囤下面，方便在别人的手机上定位问题 */
+function formatError(err: unknown): string {
+  const raw = err instanceof Error ? err.message : String(err);
+  const short = raw.replace(/\s+/g, ' ').trim().slice(0, 80);
+  return `3D 不可用：${short || '未知错误'}`;
+}
+
+/** App 端读模型偶尔会卡住不回调，超时就退回静态图，别让页面一直等 */
+function withTimeout<T>(promise: Promise<T>, ms: number, message: string): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error(message)), ms);
+    promise.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (error) => {
+        clearTimeout(timer);
+        reject(error);
+      },
+    );
+  });
+}
+
 async function init() {
   hostEl = resolveHost();
   if (!hostEl || !hostEl.clientWidth || !hostEl.clientHeight) {
@@ -674,13 +814,15 @@ async function init() {
   canvas.style.height = '100%';
   canvas.style.display = 'block';
   hostEl.appendChild(canvas);
-
-  renderer = new THREE.WebGLRenderer({
-    canvas,
-    alpha: true,
-    antialias: true,
-    powerPreference: 'high-performance',
+  // GPU 重置/显存不足时上下文会丢，页面退回静态图并说明原因
+  canvas.addEventListener('webglcontextlost', (event) => {
+    event.preventDefault();
+    loadError.value = '3D 上下文丢失（手机 GPU 重置），已退回静态图';
+    ready.value = false;
+    renderer?.setAnimationLoop(null);
   });
+
+  renderer = createRenderer(canvas);
   renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.75));
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -705,7 +847,7 @@ async function init() {
   rim.position.set(-2.4, 1.2, -1.8);
   scene.add(key, rim);
 
-  const buffer = await loadPetModelBuffer();
+  const buffer = await withTimeout(loadPetModelBuffer(), 15000, '模型读取超时（15 秒）');
   const gltf = await new Promise<any>((resolve, reject) => {
     // 模型用 meshopt 压缩过（262MB → 8.5MB），解码器由 three 自带，不需要额外的 wasm 文件
     new GLTFLoader().setMeshoptDecoder(MeshoptDecoder).parse(buffer, '', resolve, reject);
@@ -771,27 +913,61 @@ async function init() {
   resizeObserver?.observe(hostEl);
   window.addEventListener('resize', resize);
   window.addEventListener('pointermove', onPointerMove, { passive: true });
-  hostEl?.addEventListener('pointerdown', onPetTap);
+  window.addEventListener('pointerup', onPointerUp);
+  window.addEventListener('pointercancel', onPointerCancel);
+  window.addEventListener('focus', syncLoop);
+  window.addEventListener('pageshow', syncLoop);
+  hostEl?.addEventListener('pointerdown', onPointerDown);
   resize();
 
   document.addEventListener('visibilitychange', syncLoop);
   ready.value = true;
+  startWatchdog();
   syncLoop();
 }
 
 /** 切 tab 或切后台时停掉渲染循环，回来再续上 */
 function syncLoop() {
-  if (!renderer) return;
-  const hidden = typeof document !== 'undefined' && document.hidden;
-  renderer.setAnimationLoop(hidden || props.active === false ? null : tick);
+  if (!renderer || disposed) return;
+  // 只按页面是否可见决定要不要渲染，不再看 document.hidden：
+  // 安卓 App 的 WebView 里它有时在页面明明可见时仍为 true，循环会再也起不来。
+  renderer.setAnimationLoop(props.active === false ? null : tick);
+  if (props.active !== false) {
+    lastTickAt = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  }
+}
+
+/** 部分安卓 WebView 切后台后不会自动恢复 rAF，定时器发现心跳停了就重新拉起循环 */
+function startWatchdog(): void {
+  stopWatchdog();
+  watchdog = setInterval(() => {
+    if (disposed || !renderer || props.active === false) return;
+    const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    if (now - lastTickAt > 1500) {
+      renderer.setAnimationLoop(tick);
+      lastTickAt = now;
+    }
+  }, 1000);
+}
+
+function stopWatchdog(): void {
+  if (watchdog) {
+    clearInterval(watchdog);
+    watchdog = null;
+  }
 }
 
 function cleanup() {
   disposed = true;
+  stopWatchdog();
   document.removeEventListener('visibilitychange', syncLoop);
   window.removeEventListener('resize', resize);
   window.removeEventListener('pointermove', onPointerMove);
-  hostEl?.removeEventListener('pointerdown', onPetTap);
+  window.removeEventListener('pointerup', onPointerUp);
+  window.removeEventListener('pointercancel', onPointerCancel);
+  window.removeEventListener('focus', syncLoop);
+  window.removeEventListener('pageshow', syncLoop);
+  hostEl?.removeEventListener('pointerdown', onPointerDown);
   resizeObserver?.disconnect();
   resizeObserver = null;
   if (renderer) {
@@ -811,7 +987,8 @@ function cleanup() {
 onMounted(() => {
   clock.start();
   init().catch((err) => {
-    console.warn('[pet3d] 3D 角色没起来，用占位圆顶上', err);
+    console.warn('[pet3d] 3D 角色没起来，用静态图顶上', err);
+    loadError.value = formatError(err);
     cleanup();
   });
 });
@@ -825,12 +1002,10 @@ defineExpose({ ready });
   <view class="pet3d">
     <view class="pet3d__glow"></view>
     <view :id="hostId" ref="host" class="pet3d__host"></view>
-    <view
-      v-if="!ready"
-      class="pet3d__fallback"
-      :style="{ transform: `scale(${fallbackScale.toFixed(3)})` }"
-      >囤</view
-    >
+    <view v-if="!ready" class="pet3d__fallback">
+      <image class="pet3d__fallback-img" src="/static/pet/fallback.png" mode="aspectFit" />
+      <view v-if="loadError" class="pet3d__fallback-err">{{ loadError }}</view>
+    </view>
   </view>
 </template>
 
@@ -860,21 +1035,45 @@ defineExpose({ ready });
   top: 0;
   right: 0;
   bottom: 0;
+  /* 横向拖动转角色，纵向仍然让页面滚动 */
+  touch-action: pan-y;
+  cursor: grab;
+  user-select: none;
 }
 
 .pet3d__fallback {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 220rpx;
-  height: 220rpx;
-  margin: -110rpx 0 0 -110rpx;
-  border-radius: 50%;
-  background: #9a6514;
-  color: rgba(255, 255, 255, 0.85);
+  left: 0;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  pointer-events: none;
+}
+
+.pet3d__fallback-img {
+  width: 86%;
+  height: 86%;
+}
+
+.pet3d__fallback-err {
+  position: absolute;
+  left: 12rpx;
+  right: 12rpx;
+  bottom: 4rpx;
+  display: block;
+  max-height: 2.7em;
+  overflow: hidden;
+  padding: 6rpx 12rpx;
+  border-radius: 10rpx;
+  background: rgba(255, 248, 230, 0.88);
+  font-size: 18rpx;
+  line-height: 1.35;
+  color: rgba(120, 78, 20, 0.82);
   text-align: center;
-  line-height: 220rpx;
-  font-size: 64rpx;
-  transition: transform 0.6s ease;
+  word-break: break-all;
 }
 </style>

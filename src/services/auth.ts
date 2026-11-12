@@ -17,6 +17,8 @@ export interface AuthSession {
   token: string;
   expiresAt: string;
   user: AuthUser;
+  /** 只在注册接口返回一次；不写入本地登录态 */
+  recoveryCode?: string;
 }
 
 const SESSION_KEY = 'auth_session';
@@ -28,9 +30,11 @@ function isExpired(session: AuthSession): boolean {
 }
 
 export function saveSession(session: AuthSession): void {
-  cached = session;
+  // 找回码只给用户展示一次，不属于登录态，不能跟着 JWT 一起落盘
+  const { recoveryCode: _recoveryCode, ...persisted } = session;
+  cached = persisted;
   try {
-    uni.setStorageSync(SESSION_KEY, JSON.stringify(session));
+    uni.setStorageSync(SESSION_KEY, JSON.stringify(persisted));
   } catch {
     // 存储不可用时至少保留内存里的登录态
   }
@@ -138,6 +142,37 @@ export async function login(username: string, password: string): Promise<AuthSes
 
 export function logout(): void {
   clearSession();
+}
+
+/** 忘记密码：用户名 + 一次性找回码 + 新密码；成功后直接拿到登录态 */
+export async function resetPassword(
+  username: string,
+  recoveryCode: string,
+  newPassword: string,
+): Promise<AuthSession> {
+  const session = await request<AuthSession>('/api/auth/password-reset', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, recoveryCode, newPassword }),
+  });
+  return keep(session);
+}
+
+/** 用当前密码生成新的找回码，只返回一次 */
+export async function generateRecoveryCode(currentPassword: string): Promise<string> {
+  const result = await request<{ recoveryCode?: string }>('/api/auth/recovery-code', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeader(),
+    },
+    body: JSON.stringify({ currentPassword }),
+  });
+  if (!result.recoveryCode) {
+    throw new Error('服务端没有返回找回码');
+  }
+  return result.recoveryCode;
 }
 
 /** 拉一次最新的账号资料（头像、昵称可能在其他设备改过） */

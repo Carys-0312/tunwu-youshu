@@ -8,12 +8,17 @@ import { applyBackup, exportBackup, parseBackup, readBackupText, type BackupFile
 import {
   loadReminderSettings,
   notificationPermissionState,
+  openExactAlarmSettings,
+  openNotificationSettings,
+  reminderDiagnostics,
   requestNotificationPermission,
-  runReminderCheck,
   saveReminderSettings,
   scheduleLocalReminders,
+  sendTestReminder,
+  type ReminderDiagnostics,
   type ReminderSettings,
 } from '@/services/reminders';
+import { systemNotifyRefreshPermission } from '@/services/system-notify';
 import {
   applySnapshot,
   fetchSyncStatus,
@@ -23,6 +28,7 @@ import {
 } from '@/services/sync';
 import { fetchMe, getSession, logout, type AuthSession } from '@/services/auth';
 import { rememberSync, runAutoSync } from '@/services/auto-sync';
+import { openGuide } from '@/services/guide';
 
 const store = useInventoryStore();
 const persona = usePersonaStore();
@@ -30,12 +36,14 @@ const engine = ref('IndexedDB');
 const busy = ref('');
 const settings = ref<ReminderSettings | null>(null);
 const perm = ref(notificationPermissionState());
-const LEAD_CHOICES = [30, 7, 3, 1];
+const diagnostics = ref<ReminderDiagnostics>(reminderDiagnostics());
 const syncInfo = ref<SyncStatus | null>(null);
 const syncBusy = ref('');
 const syncError = ref('');
 const session = ref<AuthSession | null>(getSession());
 const loggedIn = computed(() => !!session.value);
+// 构建信息由 vite.config.ts 在打包时注入，方便确认手机上装的是哪个包
+const appVersion = __APP_VERSION__;
 
 // 「数据与同步」默认不显示给用户，连点「关于」5 次才打开，方便自己调试
 const syncDebug = ref(false);
@@ -71,6 +79,29 @@ try {
 
 const isH5 = computed(() => engine.value === 'IndexedDB');
 
+const notifyHint = computed(() => {
+  if (isH5.value) return '浏览器仅在页面打开时提醒';
+  if (!diagnostics.value.supported) return '当前安装包未包含原生通知模块';
+  if (diagnostics.value.permission !== 'granted') return '等待通知权限';
+  if (!diagnostics.value.exactAlarm) return '已就绪 · 精确闹钟未开';
+  return '已就绪 · App 划掉也能收到';
+});
+
+const quietLabel = computed(() => {
+  if (!settings.value || !settings.value.quiet) return '免打扰已关闭';
+  return `免打扰 ${settings.value.quietStart}–${settings.value.quietEnd}`;
+});
+
+/** 开始时间晚于结束时间就是跨天，比如 22:00 → 08:00 */
+const quietCrossDay = computed(() => {
+  const current = settings.value;
+  if (!current) return false;
+  const [startHour, startMinute] = current.quietStart.split(':').map(Number);
+  const [endHour, endMinute] = current.quietEnd.split(':').map(Number);
+  if (![startHour, startMinute, endHour, endMinute].every(Number.isFinite)) return false;
+  return startHour * 60 + startMinute > endHour * 60 + endMinute;
+});
+
 const personaSummary = computed(
   () => `${persona.name} · ${personalityLabel(persona.personality)}`,
 );
@@ -81,6 +112,10 @@ const pendingCount = computed(
 
 function openPersonaSettings(): void {
   uni.navigateTo({ url: '/pages/pet-settings/index' });
+}
+
+function openFeedback(): void {
+  uni.navigateTo({ url: '/pages/feedback/index' });
 }
 
 onShow(async () => {
@@ -99,7 +134,9 @@ onShow(async () => {
   } catch (err) {
     console.error(err);
   }
+  await systemNotifyRefreshPermission();
   perm.value = notificationPermissionState();
+  diagnostics.value = reminderDiagnostics();
   if (syncDebug.value) void loadSyncStatus();
   void refreshSession();
   // 进「我的」顺便让后台对一次账（有冷却，不会每次都请求）
@@ -279,8 +316,8 @@ async function persist(next: ReminderSettings): Promise<void> {
   settings.value = next;
   try {
     await saveReminderSettings(next);
-    // 开关或提前天数变了，App 端未来几天的本地通知跟着重排
-    void scheduleLocalReminders(store.items);
+    // 开关或免打扰时段变了，取消旧计划并按新设置重排系统通知
+    void scheduleLocalReminders(store.items, new Date(), true);
   } catch (err) {
     console.error(err);
     uni.showToast({ title: '保存失败', icon: 'none' });
@@ -297,21 +334,37 @@ function toggleQuiet(e: any): void {
   void persist({ ...settings.value, quiet: Boolean(e.detail.value) });
 }
 
-function toggleLead(day: number): void {
+function updateQuietTime(field: 'quietStart' | 'quietEnd', e: any): void {
   if (!settings.value) return;
-  const has = settings.value.leadDays.includes(day);
-  const leadDays = has
-    ? settings.value.leadDays.filter((value) => value !== day)
-    : [...settings.value.leadDays, day].sort((a, b) => b - a);
-  void persist({ ...settings.value, leadDays });
+  const value = String(e.detail.value ?? '');
+  if (!/^([01]\d|2[0-3]):[0-5]\d$/.test(value)) return;
+  const other = field === 'quietStart' ? settings.value.quietEnd : settings.value.quietStart;
+  if (value === other) {
+    uni.showToast({ title: '开始和结束时间不能相同', icon: 'none' });
+    return;
+  }
+  void persist(
+    field === 'quietStart'
+      ? { ...settings.value, quietStart: value }
+      : { ...settings.value, quietEnd: value },
+  );
+}
+
+function changeQuietStart(e: any): void {
+  updateQuietTime('quietStart', e);
+}
+
+function changeQuietEnd(e: any): void {
+  updateQuietTime('quietEnd', e);
 }
 
 async function allowNotify(): Promise<void> {
   const ok = await requestNotificationPermission();
   perm.value = notificationPermissionState();
+  diagnostics.value = reminderDiagnostics();
   if (ok) {
     // 拿到权限后立刻把未来几天的提醒排上
-    void scheduleLocalReminders(store.items);
+    void scheduleLocalReminders(store.items, new Date(), true);
     uni.showToast({ title: '已允许通知', icon: 'none' });
     return;
   }
@@ -332,28 +385,29 @@ async function allowNotify(): Promise<void> {
   // #endif
 }
 
-async function checkNow(): Promise<void> {
-  try {
-    await store.init();
-    const result = await runReminderCheck(store.items, true);
-    const message = result.sent
-      ? `已提醒 ${result.due.length} 件：${result.due.map((row) => row.item.name).join('、')}`
-      : result.reason === 'empty'
-        ? '今天没有到提醒天数的物品'
-        : result.reason === 'already'
-          ? '今天已经提醒过了'
-          : result.reason === 'scheduled'
-            ? '今天已经排好系统通知，到点会弹出来'
-            : result.reason === 'off'
-              ? '临期提醒开关是关的'
-              : result.reason === 'no-permission'
-                ? '系统没有给通知权限，先在下面允许通知'
-                : '暂时没有可发的内容';
-    uni.showModal({ title: '提醒检查', content: message, showCancel: false, confirmText: '知道了' });
-  } catch (err) {
-    console.error(err);
-    uni.showToast({ title: '检查失败', icon: 'none' });
+function openNotifySettings(): void {
+  openNotificationSettings();
+}
+
+function openExactAlarmSetting(): void {
+  openExactAlarmSettings();
+}
+
+async function testNotification(): Promise<void> {
+  const ok = await sendTestReminder(60);
+  if (!ok) {
+    uni.showModal({
+      title: '无法登记测试通知',
+      content: '请先允许系统通知；如果刚安装，请确认使用的是带原生通知模块的自定义基座。',
+      showCancel: false,
+    });
+    return;
   }
+  uni.showModal({
+    title: '测试通知已登记',
+    content: '现在把 App 从最近任务划掉，约 1 分钟后查看通知栏。到点仍能收到，说明 L2 生效。',
+    showCancel: false,
+  });
 }
 
 function resetDemo(): void {
@@ -569,29 +623,56 @@ async function importData(): Promise<void> {
 
     <view class="section-title">
       <text>提醒</text>
-      <text class="muted">免打扰 22:00–08:00</text>
+      <text class="muted">{{ quietLabel }}</text>
     </view>
     <view v-if="settings" class="card">
       <view class="action">
         <text>临期提醒</text>
         <switch :checked="settings.enabled" color="#9a6514" @change="toggleEnabled" />
       </view>
-      <view class="action action--stack">
-        <text>提前天数</text>
-        <view class="lead-days">
-          <text
-            v-for="day in LEAD_CHOICES"
-            :key="day"
-            :class="['lead-day', settings.leadDays.includes(day) ? 'lead-day--on' : '']"
-            @click="toggleLead(day)"
-          >
-            {{ day }} 天
-          </text>
-        </view>
-      </view>
       <view class="action">
-        <text>夜间免打扰</text>
+        <text>启用免打扰</text>
         <switch :checked="settings.quiet" color="#9a6514" @change="toggleQuiet" />
+      </view>
+      <view v-if="settings.quiet" class="quiet">
+        <view class="quiet__head">
+          <text class="quiet__title">免打扰时段</text>
+          <text class="quiet__badge">{{ quietCrossDay ? '跨天' : '当天' }}</text>
+        </view>
+        <view class="quiet__times">
+          <view class="quiet__slot">
+            <picker
+              mode="time"
+              :value="settings.quietStart"
+              style="display: block; width: 100%;"
+              @change="changeQuietStart"
+            >
+              <view class="quiet__time">
+                <text class="quiet__value">{{ settings.quietStart }}</text>
+                <text class="quiet__label">开始</text>
+              </view>
+            </picker>
+          </view>
+          <text class="quiet__arrow">→</text>
+          <view class="quiet__slot">
+            <picker
+              mode="time"
+              :value="settings.quietEnd"
+              style="display: block; width: 100%;"
+              @change="changeQuietEnd"
+            >
+              <view class="quiet__time">
+                <text class="quiet__value">{{ settings.quietEnd }}</text>
+                <text class="quiet__label">结束</text>
+              </view>
+            </picker>
+          </view>
+        </view>
+        <text class="quiet__hint">这段时间不推送提醒，遇到提醒会顺延到结束后发送</text>
+      </view>
+      <view class="action action--stack">
+        <text>提醒提前量</text>
+        <text class="action__hint">按每种食物自身的保质期自动计算；到期当天也会提醒</text>
       </view>
       <view v-if="perm !== 'granted'" class="action" @click="allowNotify">
         <text>允许系统通知</text>
@@ -599,9 +680,29 @@ async function importData(): Promise<void> {
           {{ perm === 'denied' ? (isH5 ? '已被浏览器拒绝' : '去系统设置开启') : perm === 'unsupported' ? '当前环境不支持' : '点这里授权' }}
         </text>
       </view>
-      <view class="action" @click="checkNow">
-        <text>立即检查</text>
-        <text class="action__hint">看看今天该提醒什么</text>
+      <view class="action">
+        <text>系统级提醒</text>
+        <text class="action__hint">{{ notifyHint }}</text>
+      </view>
+      <view
+        v-if="!isH5 && diagnostics.supported && diagnostics.permission === 'granted' && !diagnostics.exactAlarm"
+        class="action"
+        @click="openExactAlarmSetting"
+      >
+        <text>允许精确闹钟</text>
+        <text class="action__hint">让提醒准点触发</text>
+      </view>
+      <view
+        v-if="!isH5 && diagnostics.permission === 'denied'"
+        class="action"
+        @click="openNotifySettings"
+      >
+        <text>去系统通知设置</text>
+        <text class="action__hint">打开「囤物有数」的通知权限</text>
+      </view>
+      <view v-if="!isH5" class="action" @click="testNotification">
+        <text>测试系统通知</text>
+        <text class="action__hint">1 分钟后触发，可划掉 App 验证</text>
       </view>
     </view>
 
@@ -622,9 +723,17 @@ async function importData(): Promise<void> {
 
     <view class="section-title" @click="tapVersion">
       <text>关于</text>
-      <text class="muted">v0.1.0</text>
+      <text class="muted">v{{ appVersion }}</text>
     </view>
     <view class="card actions">
+      <view class="action" @click="openGuide">
+        <text>新手指南</text>
+        <text class="action__hint">再看一遍主要功能 ›</text>
+      </view>
+      <view class="action" @click="openFeedback">
+        <text>意见反馈</text>
+        <text class="action__hint">告诉我们哪里不好用 ›</text>
+      </view>
       <view class="action">
         <text>囤物有数</text>
         <text class="action__hint">本地优先 · 可选账号</text>
@@ -827,23 +936,85 @@ async function importData(): Promise<void> {
   align-items: flex-start;
 }
 
-.lead-days {
+.action--stack > .action__hint {
+  margin-top: 10rpx;
+}
+
+.quiet {
+  margin: 18rpx 0 6rpx;
+  padding: 22rpx 22rpx 20rpx;
+  border-radius: 20rpx;
+  background: #fdf9f0;
+}
+
+.quiet__head {
   display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.quiet__title {
+  font-size: 24rpx;
+  color: #826b47;
+}
+
+.quiet__badge {
+  padding: 4rpx 12rpx;
+  border-radius: 999rpx;
+  background: #f3e6cc;
+  color: #9a6514;
+  font-size: 20rpx;
+  line-height: 1.3;
+}
+
+.quiet__times {
+  display: flex;
+  align-items: center;
   margin-top: 16rpx;
 }
 
-.lead-day {
-  margin-right: 14rpx;
-  padding: 8rpx 22rpx;
-  border-radius: 999rpx;
-  background: #fdf6e6;
-  color: #7a633f;
-  font-size: 23rpx;
+.quiet__slot {
+  flex: 1;
+  min-width: 0;
 }
 
-.lead-day--on {
-  background: #9a6514;
-  color: #ffffff;
+.quiet__time {
+  display: flex;
+  align-items: baseline;
+  justify-content: center;
+  padding: 14rpx 0;
+  border: 1rpx solid #f0e3c9;
+  border-radius: 16rpx;
+  background: #ffffff;
+}
+
+.quiet__value {
+  font-size: 34rpx;
+  font-weight: 600;
+  line-height: 1.2;
+  color: #3a2b16;
+  font-variant-numeric: tabular-nums;
+}
+
+.quiet__label {
+  margin-left: 10rpx;
+  font-size: 20rpx;
+  color: #9a8055;
+}
+
+.quiet__arrow {
+  flex: none;
+  margin: 0 16rpx;
+  color: #c2ae85;
+  font-size: 24rpx;
+}
+
+.quiet__hint {
+  display: block;
+  margin-top: 14rpx;
+  font-size: 20rpx;
+  line-height: 1.5;
+  color: #9a8055;
 }
 
 .action__hint {

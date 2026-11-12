@@ -1,6 +1,13 @@
 {
   "pages": [
     {
+      "path": "pages/login/index",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "登录"
+      }
+    },
+    {
       "path": "pages/items/index",
       "style": {
         "navigationBarTitleText": "管家"
@@ -25,21 +32,29 @@
       }
     },
     {
-      "path": "pages/login/index",
-      "style": {
-        "navigationBarTitleText": "登录"
-      }
-    },
-    {
       "path": "pages/account/index",
       "style": {
         "navigationBarTitleText": "个人信息"
       }
     },
     {
+      "path": "pages/feedback/index",
+      "style": {
+        "navigationBarTitleText": "意见反馈"
+      }
+    },
+    {
       "path": "pages/onboarding/index",
       "style": {
-        "navigationBarTitleText": "认识小松鼠"
+        "navigationBarTitleText": "认识管家"
+      }
+    },
+    {
+      "path": "pages/guide/index",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "新手指南",
+        "disableScroll": true
       }
     },
     {
@@ -58,6 +73,18 @@
       "path": "pages/low-stock/index",
       "style": {
         "navigationBarTitleText": "库存偏低"
+      }
+    },
+    {
+      "path": "pages/report/index",
+      "style": {
+        "navigationBarTitleText": "囤物月报"
+      }
+    },
+    {
+      "path": "pages/report-poster/index",
+      "style": {
+        "navigationBarTitleText": "报告图片"
       }
     },
     {
@@ -108,10 +135,10 @@
         "selectedIconPath": "static/tabbar/tab-inventory-lg-active.png"
       },
       {
-        "pagePath": "pages/shopping/index",
-        "text": "待购",
-        "iconPath": "static/tabbar/tab-shopping-lg.png",
-        "selectedIconPath": "static/tabbar/tab-shopping-lg-active.png"
+        "pagePath": "pages/report/index",
+        "text": "月报",
+        "iconPath": "static/tabbar/tab-report.png",
+        "selectedIconPath": "static/tabbar/tab-report-active.png"
       },
       {
         "pagePath": "pages/profile/index",

@@ -4,11 +4,10 @@
  *
  * 存在本机的 schema_meta 里，会跟着导出备份和服务器同步走；
  * 问答时这份设定会一起发给服务端，由服务端拼进系统提示词。
+ * 3D 形象暂时不展示，组件和素材仍保留。
  */
-import { computed, reactive, ref } from 'vue';
-import { onHide, onShow } from '@dcloudio/uni-app';
-import Pet3D from '@/components/Pet3D.vue';
-import { useInventoryStore } from '@/stores/inventory';
+import { computed, reactive } from 'vue';
+import { onShow } from '@dcloudio/uni-app';
 import { usePersonaStore } from '@/stores/persona';
 import { PERSONALITY_PRESETS } from '@/constants/personality';
 import {
@@ -18,9 +17,7 @@ import {
   type PersonalityId,
 } from '@/types/pet';
 
-const store = useInventoryStore();
 const persona = usePersonaStore();
-const pageVisible = ref(true);
 
 const draft = reactive({
   name: '',
@@ -29,12 +26,6 @@ const draft = reactive({
 });
 
 onShow(async () => {
-  pageVisible.value = true;
-  try {
-    await store.init();
-  } catch (err) {
-    console.error(err);
-  }
   try {
     await persona.load();
   } catch (err) {
@@ -43,10 +34,6 @@ onShow(async () => {
   draft.name = persona.name;
   draft.personality = persona.personality;
   draft.custom = persona.custom;
-});
-
-onHide(() => {
-  pageVisible.value = false;
 });
 
 const canSave = computed(() => {
@@ -87,14 +74,6 @@ async function save(): Promise<void> {
 
 <template>
   <view class="page">
-    <view class="preview">
-      <view class="preview__stage">
-        <Pet3D :weight="store.weight" :active="pageVisible" />
-      </view>
-      <view class="preview__plate">{{ draft.name.trim() || '管家' }}</view>
-      <view class="preview__hint">改完保存，管家页和库存页都会换成这个名字</view>
-    </view>
-
     <view class="section-title">
       <text>名字</text>
       <text class="muted">{{ draft.name.length }}/{{ PERSONA_NAME_MAX }}</text>
@@ -146,10 +125,24 @@ async function save(): Promise<void> {
         placeholder="比如：说话像东北室友，爱用歇后语，催我补货的时候别客气"
         placeholder-class="name-input__ph"
       />
+      <view v-if="draft.personality === 'custom'" class="custom-meta">
+        <text>最多 {{ PERSONA_CUSTOM_MAX }} 个字符</text>
+        <text
+          :class="[
+            'custom-meta__count',
+            draft.custom.length >= PERSONA_CUSTOM_MAX ? 'custom-meta__count--full' : '',
+          ]"
+        >
+          {{ draft.custom.length }}/{{ PERSONA_CUSTOM_MAX }}
+        </text>
+      </view>
     </view>
 
-    <view class="save" :class="{ 'save--off': !canSave }" @click="save">保存</view>
     <view class="reset" @click="resetDefault">恢复默认（小囤 · 温柔体贴）</view>
+
+    <view class="save-bar">
+      <view class="save" :class="{ 'save--off': !canSave }" @click="save">保存</view>
+    </view>
   </view>
 </template>
 
@@ -157,40 +150,9 @@ async function save(): Promise<void> {
 .page {
   min-height: 100vh;
   box-sizing: border-box;
-  padding: 24rpx 24rpx 60rpx;
+  /* 给底部悬浮的保存按钮留出空间 */
+  padding: 24rpx 24rpx calc(180rpx + env(safe-area-inset-bottom));
   background: #fdf6e6;
-}
-
-.preview {
-  margin-bottom: 8rpx;
-}
-
-.preview__stage {
-  height: 380rpx;
-  border-radius: 28rpx;
-  overflow: hidden;
-  background:
-    radial-gradient(70% 46% at 50% 24%, rgba(255, 255, 255, 0.92) 0%, rgba(255, 255, 255, 0) 72%),
-    linear-gradient(180deg, #faf1dc 0%, #fdf6e6 64%);
-}
-
-.preview__plate {
-  /* 别压到角色脚上：画布在 stage 里，plate 放外面单独一行 */
-  margin: 20rpx auto 0;
-  padding: 10rpx 28rpx;
-  width: fit-content;
-  border-radius: 999rpx;
-  background: #ffffff;
-  box-shadow: 0 4rpx 20rpx rgba(96, 72, 30, 0.07);
-  font-size: 26rpx;
-  font-weight: 600;
-  color: #3a2b16;
-}
-
-.preview__hint {
-  margin-top: 16rpx;
-  font-size: 22rpx;
-  color: #9a8055;
 }
 
 .name-input {
@@ -257,8 +219,40 @@ async function save(): Promise<void> {
   color: #3a2b16;
 }
 
+.custom-meta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 12rpx;
+  padding: 0 4rpx;
+  font-size: 22rpx;
+  line-height: 1.5;
+  color: #a08a5f;
+}
+
+.custom-meta__count {
+  font-variant-numeric: tabular-nums;
+}
+
+.custom-meta__count--full {
+  color: #b4552d;
+}
+
+.save-bar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: calc(24rpx + env(safe-area-inset-bottom));
+  z-index: 30;
+  display: flex;
+  justify-content: center;
+  padding: 0 24rpx;
+  pointer-events: none;
+}
+
 .save {
-  margin-top: 40rpx;
+  width: 100%;
+  max-width: 640px;
   height: 92rpx;
   line-height: 92rpx;
   border-radius: 999rpx;
@@ -266,10 +260,14 @@ async function save(): Promise<void> {
   color: #ffffff;
   text-align: center;
   font-size: 30rpx;
+  box-shadow: 0 14rpx 34rpx rgba(58, 43, 22, 0.24);
+  pointer-events: auto;
 }
 
 .save--off {
-  opacity: 0.4;
+  /* 用实色而不是整体降透明度，避免悬浮时透出下面的文字 */
+  background: #c9bca7;
+  box-shadow: 0 10rpx 24rpx rgba(58, 43, 22, 0.12);
 }
 
 .reset {

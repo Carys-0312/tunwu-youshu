@@ -1,18 +1,24 @@
 import { defineStore } from 'pinia';
 import type { DashboardData, InventoryRow, ShoppingItem } from '@/types/models';
 import {
+  addManualShoppingItem,
   addShoppingItem,
+  buyShoppingItem,
   consumeItem,
   createItem,
+  deleteShoppingItem,
   initDatabase,
   loadDashboard,
   loadInventory,
   loadShopping,
   resetDatabase,
-  setShoppingStatus,
+  restoreShoppingItem,
   undoConsume,
+  updateShoppingItem,
+  type BuyShoppingResult,
   type ConsumeResult,
   type NewItemInput,
+  type ShoppingDraft,
 } from '@/db/repo';
 import { stockCalories as sumStockCalories, weightFromCalories } from '@/utils/weight';
 import { displayCategory } from '@/constants/categories';
@@ -107,10 +113,38 @@ export const useInventoryStore = defineStore('inventory', {
       this.dashboard = await loadDashboard();
     },
 
-    async toggleShopping(id: string, done: boolean): Promise<void> {
-      await setShoppingStatus(id, done ? 'done' : 'pending');
-      this.shopping = await loadShopping();
-      this.dashboard = await loadDashboard();
+    /** 手动添加一条待购；同名条目已存在时返回 false */
+    async addManualShopping(draft: ShoppingDraft): Promise<boolean> {
+      const added = await addManualShoppingItem(draft);
+      if (added) await this.refresh();
+      return added;
+    },
+
+    async updateShopping(
+      id: string,
+      patch: Partial<Pick<ShoppingItem, 'name' | 'qty' | 'section'>>,
+    ): Promise<void> {
+      await updateShoppingItem(id, patch);
+      await this.refresh();
+    },
+
+    async removeShopping(id: string): Promise<void> {
+      await deleteShoppingItem(id);
+      await this.refresh();
+    },
+
+    /** 勾选买好；restock=true 且条目来自库存时，同时把数量加回库存 */
+    async buyShopping(id: string, restock: boolean): Promise<BuyShoppingResult> {
+      const result = await buyShoppingItem(id, restock);
+      await this.refresh();
+      return result;
+    },
+
+    /** 把已买条目放回待购，回库过的会同时扣回库存 */
+    async restoreShopping(id: string): Promise<{ reversed: boolean }> {
+      const result = await restoreShoppingItem(id);
+      await this.refresh();
+      return result;
     },
 
     async resetDemoData(): Promise<void> {

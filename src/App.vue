@@ -4,13 +4,30 @@ import { useInventoryStore } from '@/stores/inventory';
 import { usePersonaStore } from '@/stores/persona';
 import { configureAutoSync, runAutoSync, startAutoSync } from '@/services/auto-sync';
 import { scheduleLocalReminders } from '@/services/reminders';
+import {
+  systemNotifyConsumeLaunchPayload,
+  systemNotifyRefreshPermission,
+} from '@/services/system-notify';
 
 const store = useInventoryStore();
 
+/** 从系统通知点进来时，按通知携带的路径回到库存页 */
+function openFromNotification(): void {
+  const payload = systemNotifyConsumeLaunchPayload();
+  if (!payload || !payload.startsWith('/pages/')) return;
+  uni.switchTab({
+    url: payload,
+    fail: () => {
+      uni.navigateTo({ url: payload });
+    },
+  });
+}
+
 /** App 端给未来几天排本地通知；H5 上是空操作 */
 function syncReminderSchedule(): void {
-  void store
-    .init()
+  // iOS 的授权状态是异步查询的，先刷新再排期，避免首次启动误判为未授权
+  void systemNotifyRefreshPermission()
+    .then(() => store.init())
     .then(() => scheduleLocalReminders(store.items))
     .catch(() => {
       // 排期失败不影响主流程，进库存页时还有即时检查
@@ -18,6 +35,9 @@ function syncReminderSchedule(): void {
 }
 
 onLaunch(() => {
+  openFromNotification();
+  // iOS 的授权状态是异步查询的，启动时先刷新一次缓存
+  void systemNotifyRefreshPermission();
   store.init().catch((err) => {
     console.error('[db] 初始化失败', err);
     uni.showToast({ title: '本地数据初始化失败', icon: 'none' });
@@ -36,6 +56,7 @@ onLaunch(() => {
 
 // 回到前台时顺带看一眼服务器有没有更新的数据；切后台前尽量把本机改动推上去
 onShow(() => {
+  openFromNotification();
   syncReminderSchedule();
   void runAutoSync({ checkRemote: true });
 });
