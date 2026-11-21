@@ -1,4 +1,5 @@
 import type {
+  Alias,
   Batch,
   Consumption,
   DashboardData,
@@ -9,8 +10,8 @@ import type {
   ShoppingItem,
   TableName,
 } from '@/types/models';
-import { createDriver, type DbDriver } from './driver';
-import { buildSeedRows } from './seed';
+import { createDriver, type DbDriver, type Row } from './driver';
+import { isDemoSnapshot, stripDemoRows } from './demo';
 import { TABLES } from './schema';
 import { addDays, addMonths, daysFromToday, nowStamp } from '@/utils/date';
 import { batchShelfLifeDays } from '@/utils/reminder-policy';
@@ -23,17 +24,23 @@ function db(): DbDriver {
   return driver;
 }
 
-async function seedIfEmpty(target: DbDriver): Promise<void> {
-  const items = await target.getAll<Item>('item');
-  if (items.length > 0) return;
-  await writeSeed(target);
-}
+/**
+ * 老版本第一次启动会灌入演示数据；现在游客从空库存开始。
+ * 这里只清理「原封不动的演示数据」：用户加过、改过任何东西就不再判定为演示数据，
+ * 避免误删游客自己录入的真实内容。
+ */
+const REMOVED_DEMO_MIGRATION = 'removed_demo_data_v1';
 
-async function writeSeed(target: DbDriver): Promise<void> {
-  const rows = buildSeedRows();
-  for (const table of TABLES) {
-    await target.putMany(table, rows[table]);
+async function removeLegacyDemoData(target: DbDriver): Promise<void> {
+  const meta = await target.getAll<{ key: string }>('schema_meta');
+  if (meta.some((row) => row.key === REMOVED_DEMO_MIGRATION)) return;
+
+  if (isDemoSnapshot(await readAllTables(target))) {
+    for (const table of TABLES) {
+      if (table !== 'schema_meta') await target.clear(table);
+    }
   }
+  await target.putMany('schema_meta', [{ key: REMOVED_DEMO_MIGRATION, value: nowStamp() }]);
 }
 
 /**
@@ -138,37 +145,58 @@ async function migrateItemBatch(target: DbDriver): Promise<void> {
   await target.putMany('schema_meta', [{ key: ITEM_BATCH_MIGRATION, value: nowStamp() }]);
 }
 
-/** 应用启动时调用一次：建表 → 空库灌假数据 → 老数据迁移 */
+/** 应用启动时调用一次：建表 → 清理老的演示数据 → 老数据迁移 */
 export async function initDatabase(): Promise<void> {
   if (driver) return;
   const next = createDriver();
   await next.init();
-  await seedIfEmpty(next);
+  await removeLegacyDemoData(next);
   await migrateStoredData(next);
   await migrateFrozenCategory(next);
   await migrateItemBatch(next);
   driver = next;
 }
 
-/** 清空并重置为初始假数据，供「我的」页调试使用 */
-export async function resetDatabase(): Promise<void> {
+/**
+ * 登录后把本机残留的演示数据剔掉（包括和真实数据混在一起的情况），返回删改行数。
+ * 用户自己录入的物品、批次、流水、待购不受影响。
+ */
+export async function removeDemoRows(): Promise<number> {
   const target = db();
+  const before = await readAllTables(target);
+  const result = stripDemoRows(before);
+  if (!result.changed) return 0;
+
   for (const table of TABLES) {
+    const oldRows = (before[table] ?? []) as Record<string, unknown>[];
+    const newRows = (result.data[table] ?? []) as Record<string, unknown>[];
+    // 没变的表保持原样，别整表重写
+    if (oldRows.length === newRows.length && oldRows.every((row, index) => row === newRows[index])) {
+      continue;
+    }
     await target.clear(table);
+    if (newRows.length) await target.putMany(table, newRows as Row[]);
   }
-  await writeSeed(target);
-  // 演示数据里不是每件物品都有批次，重置后补一次，保证开封和消耗都能记录
-  await migrateItemBatch(target);
+  return result.changedRows;
 }
 
 /** 备份用：把所有表原样读出来 */
-export async function readAllTables(): Promise<Partial<Record<TableName, Record<string, unknown>[]>>> {
-  const target = db();
+export async function readAllTables(
+  target: DbDriver = db(),
+): Promise<Partial<Record<TableName, Record<string, unknown>[]>>> {
   const out: Partial<Record<TableName, Record<string, unknown>[]>> = {};
   for (const table of TABLES) {
     out[table] = await target.getAll<Record<string, unknown>>(table);
   }
   return out;
+}
+
+/** 切换账号 / 从空库存开始时使用：清空本机全部业务表（含 schema_meta） */
+export async function clearAllTables(): Promise<void> {
+  const target = db();
+  for (const table of TABLES) {
+    await target.clear(table);
+  }
 }
 
 /** 恢复用：先清空所有表，再按备份内容整表写回 */
@@ -187,13 +215,21 @@ export async function replaceAllTables(
   await ensureItemBatches(target);
 }
 
-/** 批次的实际到期日：优先 expiry_date，其次 开封日 + 开封后保质期 */
+/**
+ * 批次的实际到期日：印刷到期日和「开封日 + 开封后保质期」取更早的那个。
+ *
+ * 开封后的期限通常比印刷日期短（牛奶开封后 3 天、面霜开封后 6 个月），
+ * 所以 PAO 必须能把实际到期日提前；只有它更晚时才继续用印刷日期。
+ */
 export function effectiveExpiry(batch: Batch): string | null {
-  if (batch.expiry_date) return batch.expiry_date;
-  if (batch.opened_at && batch.pao_months) {
-    return addMonths(batch.opened_at.slice(0, 10), batch.pao_months);
-  }
-  return null;
+  const printed = batch.expiry_date || null;
+  const opened =
+    batch.opened_at && batch.pao_months
+      ? addMonths(batch.opened_at.slice(0, 10), batch.pao_months)
+      : null;
+
+  if (printed && opened) return printed < opened ? printed : opened;
+  return printed ?? opened;
 }
 
 export async function loadInventory(): Promise<InventoryRow[]> {
@@ -498,6 +534,57 @@ export async function createItem(input: NewItemInput): Promise<string> {
   await db().putMany('batch', [{ ...batch }]);
 
   return id;
+}
+
+/**
+ * 彻底删除一件物品：批次、消耗流水、别名、相关提醒一起删掉。
+ * 待购条目保留（东西还是要买），只断开 item_id 关联；回库记录里指向它的也清掉。
+ * 服务器同步是整份快照推拉，下一次推送会把本机的删除同步上去。
+ */
+export async function deleteItemDeep(itemId: string): Promise<void> {
+  const target = db();
+  const [items, batches, consumptions, reminders, aliases, shopping, metas] = await Promise.all([
+    target.getAll<Item>('item'),
+    target.getAll<Batch>('batch'),
+    target.getAll<Consumption>('consumption'),
+    target.getAll<Reminder>('reminder'),
+    target.getAll<Alias>('alias'),
+    target.getAll<ShoppingItem>('shopping_item'),
+    target.getAll<{ key: string; value: string }>('schema_meta'),
+  ]);
+  if (!items.some((item) => item.id === itemId)) return;
+
+  const batchIds = new Set(batches.filter((batch) => batch.item_id === itemId).map((batch) => batch.id));
+  const consumptionIds = consumptions
+    .filter((row) => batchIds.has(row.batch_id))
+    .map((row) => row.id);
+  // 提醒的 target_id 可能指向物品，也可能指向批次
+  const reminderIds = reminders
+    .filter((row) => row.target_id === itemId || batchIds.has(row.target_id))
+    .map((row) => row.id);
+  const aliasIds = aliases.filter((row) => row.item_id === itemId).map((row) => row.id);
+  const shoppingRows = shopping
+    .filter((row) => row.item_id === itemId)
+    .map((row) => ({ ...row, item_id: null }));
+  const metaKeys = metas
+    .filter((row) => row.key.startsWith(RESTOCK_META_PREFIX) && restockItemId(row.value) === itemId)
+    .map((row) => row.key);
+
+  if (consumptionIds.length) await target.deleteMany('consumption', consumptionIds);
+  if (batchIds.size) await target.deleteMany('batch', [...batchIds]);
+  if (reminderIds.length) await target.deleteMany('reminder', reminderIds);
+  if (aliasIds.length) await target.deleteMany('alias', aliasIds);
+  if (metaKeys.length) await target.deleteMany('schema_meta', metaKeys);
+  if (shoppingRows.length) await target.putMany('shopping_item', shoppingRows as unknown as Row[]);
+  await target.deleteMany('item', [itemId]);
+}
+
+function restockItemId(value: string): string {
+  try {
+    return (JSON.parse(value) as Partial<RestockRecord>).itemId ?? '';
+  } catch {
+    return '';
+  }
 }
 
 export interface ConsumeChange {

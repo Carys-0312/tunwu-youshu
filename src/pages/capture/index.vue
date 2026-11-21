@@ -441,15 +441,57 @@ function goBack(): void {
 </script>
 
 <template>
-  <view class="page capture-page">
-    <view class="lead">拍下包装正面，识别名称、分类、日期和储存方法；日期拍不清就补一张日期喷码的特写，只拍日期那一小块也行。</view>
+  <view class="page capture-page" :class="{ 'capture-page--form': recognized }">
+    <!-- 还没拍照：把拍照本身做成一个取景场景，文案、快门、相册入口都在这里 -->
+    <template v-if="!shots.length && !recognized">
+      <!-- 整屏刚好放满：取景框自己吃掉剩下的高度，矮屏上也不会吊在半空 -->
+      <view class="start">
+        <view class="hero">
+          <view class="hero__seal"><text>囤</text></view>
+          <view class="hero__copy">
+            <view class="hero__title">拍一下，就记下了</view>
+            <view class="hero__sub">包装正面或日期喷码都行，小囤读出名称、分类和保质期。</view>
+          </view>
+        </view>
 
-    <view v-if="!shots.length && !recognized" class="shot" @click="choose(0, 'front', 'camera')">
-      <view class="shot__plus">＋</view>
-      <view class="shot__title">拍摄包装正面</view>
-      <view class="shot__desc">品名、净含量、储存方法；背面和日期拍不清可以补一张</view>
-      <view class="shot__album" @click.stop="choose(0, 'front', 'album')">从相册选择</view>
-    </view>
+        <view
+          class="stage"
+          hover-class="stage--press"
+          :hover-stay-time="60"
+          @click="choose(0, 'front', 'camera')"
+        >
+          <view class="frame">
+            <view class="frame__corner frame__corner--tl"></view>
+            <view class="frame__corner frame__corner--tr"></view>
+            <view class="frame__corner frame__corner--bl"></view>
+            <view class="frame__corner frame__corner--br"></view>
+          </view>
+          <image class="stage__scene" src="/static/capture-desk.svg" mode="widthFix" />
+          <view class="stage__focus">
+            <view class="shutter">
+              <view class="shutter__dot">
+                <image class="shutter__icon" src="/static/icons/camera.svg" mode="aspectFit" />
+              </view>
+            </view>
+            <view class="stage__title">拍摄包装正面</view>
+            <view class="stage__desc">对准品名、净含量和日期</view>
+          </view>
+          <view
+            class="stage__album"
+            hover-class="stage__album--press"
+            :hover-stay-time="60"
+            @click.stop="choose(0, 'front', 'album')"
+          >
+            <text>从相册选择</text>
+          </view>
+        </view>
+
+        <view class="manual" @click="startManual">
+          <text>跳过拍照，手动填写</text>
+          <text class="manual__arrow">→</text>
+        </view>
+      </view>
+    </template>
 
     <!-- 已拍：缩略图 + 补拍槽位 -->
     <view v-else-if="shots.length" class="shots">
@@ -475,8 +517,6 @@ function goBack(): void {
       <text>{{ recognizingHint }}</text>
     </view>
 
-    <view v-if="!recognized && !recognizing" class="manual" @click="startManual">跳过拍照，手动填写</view>
-
     <template v-if="recognized">
       <view v-if="problem && !recognizing" class="problem">
         <view class="problem__title">{{ problem.title }}</view>
@@ -490,10 +530,16 @@ function goBack(): void {
       <view v-if="confidence" class="review-badge">AI 识别结果，请核对日期和储存方式</view>
       <view v-if="dateNote" class="date-note">日期判断：{{ dateNote }}</view>
 
-      <view class="card form">
+      <view class="form" :class="{ 'form--busy': recognizing }">
+        <!-- 补拍/重拍时表单还在，明确告诉用户字段正在被识别刷新，避免以为改不动 -->
+        <view v-if="recognizing" class="form-busy">
+          <view class="recognizing__dot"></view>
+          <text>正在识别，字段稍后自动更新…</text>
+        </view>
+
         <view class="field">
           <text class="field__label">名称</text>
-          <input v-model="form.name" class="field__input" placeholder="例如：蒙牛纯牛奶 250ml" />
+          <input v-model="form.name" class="field__input" placeholder-class="field__ph" placeholder="例如：蒙牛纯牛奶 250ml" />
         </view>
 
         <view v-if="duplicate" class="dup">
@@ -520,11 +566,11 @@ function goBack(): void {
         <view class="field-row">
           <view class="field field--half">
             <text class="field__label">数量</text>
-            <input v-model="form.quantity" class="field__input" type="number" />
+            <input v-model="form.quantity" class="field__input" placeholder-class="field__ph" type="number" />
           </view>
           <view class="field field--half">
             <text class="field__label">单位</text>
-            <input v-model="form.unit" class="field__input" placeholder="件" />
+            <input v-model="form.unit" class="field__input" placeholder-class="field__ph" placeholder="件" />
           </view>
         </view>
 
@@ -564,18 +610,18 @@ function goBack(): void {
 
         <view class="field">
           <text class="field__label">储存方法</text>
-          <input v-model="form.storage_text" class="field__input" placeholder="如：冷藏 2-6℃、冷冻 -18℃、阴凉干燥处" />
+          <input v-model="form.storage_text" class="field__input" placeholder-class="field__ph" placeholder="如：冷藏 2-6℃、冷冻 -18℃、阴凉干燥处" />
           <text class="field__hint">需要冷冻/速冻的食品，存放种类选「冷冻」，并写清冷冻温度</text>
         </view>
 
         <view class="field">
           <text class="field__label">每件热量</text>
-          <input v-model="form.calories" class="field__input" type="number" placeholder="kcal，没有就留空" />
+          <input v-model="form.calories" class="field__input" placeholder-class="field__ph" type="number" placeholder="kcal，没有就留空" />
         </view>
 
         <view class="field">
           <text class="field__label">低库存提醒</text>
-          <input v-model="form.threshold" class="field__input" type="number" placeholder="0 表示不提醒" />
+          <input v-model="form.threshold" class="field__input" placeholder-class="field__ph" type="number" placeholder="0 表示不提醒" />
         </view>
 
         <view class="field field--switch">
@@ -591,7 +637,13 @@ function goBack(): void {
       </view>
 
       <view class="footer">
-        <view class="footer__btn" :class="{ 'footer__btn--busy': saving }" @click="save">
+        <view
+          class="footer__btn"
+          :class="{ 'footer__btn--busy': saving }"
+          hover-class="footer__btn--press"
+          :hover-stay-time="60"
+          @click="save"
+        >
           {{ saving ? '保存中…' : '存入库存' }}
         </view>
       </view>
@@ -600,73 +652,263 @@ function goBack(): void {
 </template>
 
 <style>
+/* 冷启动页和登录页用同一套暖色纸感：页面上半是取景场景，下半直接铺表单，不套白卡片 */
 .capture-page {
-  /* 给底部固定按钮留出空间 */
-  padding-bottom: 260rpx;
+  /* H5 的 100vh 会把导航栏那 44px 也算进来，不扣掉页面就凭空多出一截滚动 */
+  box-sizing: border-box;
+  min-height: calc(100vh - var(--window-top, 0px));
+  padding-bottom: 0;
+  background:
+    radial-gradient(120% 56% at 50% -8%, rgba(255, 232, 178, 0.9), rgba(255, 232, 178, 0) 62%),
+    linear-gradient(180deg, #fdf3dd 0%, #f8e9c9 46%, #f6e5c2 100%);
 }
 
-.lead {
-  padding: 4rpx 8rpx 20rpx;
-  color: #826b47;
-  font-size: 24rpx;
-  line-height: 1.6;
+/* 只有出表单时才需要给底部固定按钮留空间 */
+.capture-page--form {
+  padding-bottom: 300rpx;
 }
 
-.shot {
-  background: #ffffff;
-  border: 2rpx dashed #d6c39c;
-  border-radius: 24rpx;
-  padding: 72rpx 32rpx;
+/* ---------- 首屏：标题 + 取景场景 ---------- */
+.start {
+  display: flex;
+  flex-direction: column;
+  /* 一屏放满：扣掉页面上下内边距，取景框把剩下的高度吃掉 */
+  min-height: calc(100vh - var(--window-top, 0px) - 48rpx - env(safe-area-inset-bottom));
+  padding-bottom: calc(env(safe-area-inset-bottom) + 8rpx);
+}
+
+.hero {
+  display: flex;
+  align-items: flex-start;
+  padding: 8rpx 8rpx 0;
+}
+
+/* 和登录页同一个「囤」字章，先盖个戳再进门 */
+.hero__seal {
+  flex: none;
+  width: 64rpx;
+  height: 64rpx;
+  margin: 8rpx 20rpx 0 0;
+  border: 2rpx solid #b0894f;
+  border-radius: 16rpx;
+  background: #fffaf0;
+  color: #8a5a0e;
+  font-family: 'Songti SC', 'STSong', 'SimSun', serif;
+  font-size: 38rpx;
+  line-height: 60rpx;
   text-align: center;
-  margin-bottom: 24rpx;
+  box-shadow: 0 6rpx 14rpx rgba(143, 92, 15, 0.1);
+  transform: rotate(-3deg);
 }
 
-.shot__plus {
+.hero__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.hero__title {
+  font-size: 42rpx;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #3a2b16;
+  letter-spacing: -0.5rpx;
+}
+
+.hero__sub {
+  margin-top: 10rpx;
+  color: #8a7350;
+  font-size: 23rpx;
+  line-height: 1.65;
+}
+
+/* 取景舞台：整块可点，直接进相机；高度跟着屏幕走，矮屏也不会剩一大片空 */
+.stage {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 520rpx;
+  /* 屏幕再高，取景框也不无限拉长，多出来的高度交给上下留白 */
+  max-height: 900rpx;
+  margin-top: 28rpx;
+  border: 1rpx solid rgba(154, 101, 20, 0.12);
+  border-radius: 32rpx;
+  overflow: hidden;
+  background:
+    radial-gradient(72% 58% at 72% 4%, rgba(255, 226, 160, 0.92), rgba(255, 226, 160, 0) 70%),
+    linear-gradient(180deg, #fffbf1 0%, #fbf0d6 100%);
+  box-shadow: 0 20rpx 44rpx rgba(143, 92, 15, 0.12);
+  transition: transform 0.16s ease;
+}
+
+.stage--press {
+  transform: scale(0.995);
+}
+
+/* 取景框四角，告诉用户「把包装放进来」；要压在囤货剪影上面，四个角才都看得见 */
+.frame {
+  position: absolute;
+  inset: 26rpx;
+  z-index: 2;
+  pointer-events: none;
+}
+
+.frame__corner {
+  position: absolute;
+  width: 36rpx;
+  height: 36rpx;
+  border: 0 solid rgba(154, 101, 20, 0.42);
+}
+
+.frame__corner--tl {
+  top: 0;
+  left: 0;
+  border-top-width: 3rpx;
+  border-left-width: 3rpx;
+  border-top-left-radius: 12rpx;
+}
+
+.frame__corner--tr {
+  top: 0;
+  right: 0;
+  border-top-width: 3rpx;
+  border-right-width: 3rpx;
+  border-top-right-radius: 12rpx;
+}
+
+.frame__corner--bl {
+  bottom: 0;
+  left: 0;
+  border-bottom-width: 3rpx;
+  border-left-width: 3rpx;
+  border-bottom-left-radius: 12rpx;
+}
+
+.frame__corner--br {
+  right: 0;
+  bottom: 0;
+  border-right-width: 3rpx;
+  border-bottom-width: 3rpx;
+  border-bottom-right-radius: 12rpx;
+}
+
+/* 底部露出一截拍摄台：桌上摆着待拍的那件包装，和登录页的货架图不是一张 */
+.stage__scene {
+  position: absolute;
+  left: 0;
+  bottom: 0;
+  z-index: 1;
+  width: 100%;
+  opacity: 0.3;
+  pointer-events: none;
+}
+
+.stage__focus {
+  position: absolute;
+  top: 48%;
+  right: 0;
+  left: 0;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  transform: translateY(-58%);
+}
+
+/* 快门：外圈奶油纸、内圈铜色，不依赖任何图标素材 */
+.shutter {
   display: flex;
   align-items: center;
   justify-content: center;
-  width: 96rpx;
-  height: 96rpx;
-  margin: 0 auto 20rpx;
+  width: 152rpx;
+  height: 152rpx;
+  border: 2rpx solid rgba(154, 101, 20, 0.2);
   border-radius: 50%;
-  background: #fdf4e4;
-  color: #9a6514;
-  font-size: 52rpx;
-  line-height: 1;
+  background: #fffdf8;
+  box-shadow: 0 16rpx 32rpx rgba(143, 92, 15, 0.18);
 }
 
-.shot__title {
+.shutter__dot {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 106rpx;
+  height: 106rpx;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #ab7522, #8f5c0f);
+  box-shadow:
+    inset 0 -8rpx 16rpx rgba(58, 43, 22, 0.18),
+    0 6rpx 14rpx rgba(143, 92, 15, 0.2);
+}
+
+/* 圆钮中间一台奶油色相机，一眼看出是快门 */
+.shutter__icon {
+  width: 52rpx;
+  height: 52rpx;
+  pointer-events: none;
+}
+
+.stage__title {
+  margin-top: 26rpx;
+  color: #3a2b16;
   font-size: 30rpx;
   font-weight: 600;
+  letter-spacing: 0.5rpx;
 }
 
-.shot__desc {
-  margin-top: 10rpx;
-  font-size: 23rpx;
+.stage__desc {
+  margin-top: 8rpx;
   color: #a08a5f;
-  line-height: 1.6;
+  font-size: 22rpx;
 }
 
-.shot__album {
-  display: inline-block;
-  margin-top: 28rpx;
-  padding: 12rpx 28rpx;
+.stage__album {
+  position: absolute;
+  bottom: 26rpx;
+  left: 50%;
+  z-index: 4;
+  height: 64rpx;
+  padding: 0 34rpx;
+  border: 1rpx solid rgba(154, 101, 20, 0.2);
   border-radius: 999rpx;
-  background: #fdf6e6;
+  background: rgba(255, 253, 248, 0.86);
   color: #7a633f;
+  font-size: 23rpx;
+  line-height: 62rpx;
+  transform: translateX(-50%);
+  transition: background 0.16s;
+}
+
+.stage__album--press {
+  background: #f6ead2;
+}
+
+.manual {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-top: 26rpx;
+  padding: 10rpx 6rpx 4rpx;
+  color: #8b7550;
   font-size: 24rpx;
 }
 
+.manual__arrow {
+  margin-left: 8rpx;
+  color: #9a6514;
+}
+
+/* ---------- 拍完：缩略图 + 补拍槽位 ---------- */
 .shots {
   display: flex;
-  margin-bottom: 24rpx;
+  margin-bottom: 8rpx;
 }
 
 .shot-card {
   flex: 1;
   position: relative;
-  background: #ffffff;
+  border: 1rpx solid rgba(154, 101, 20, 0.12);
   border-radius: 24rpx;
+  background: #fffdf8;
+  box-shadow: 0 12rpx 26rpx rgba(143, 92, 15, 0.08);
   overflow: hidden;
 }
 
@@ -713,8 +955,24 @@ function goBack(): void {
   align-items: center;
   justify-content: center;
   height: 372rpx;
-  border: 2rpx dashed #d6c39c;
-  background: #fffdf6;
+  border-style: dashed;
+  border-color: rgba(154, 101, 20, 0.3);
+  background: rgba(255, 250, 240, 0.7);
+  box-shadow: none;
+}
+
+.shot__plus {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 96rpx;
+  height: 96rpx;
+  margin: 0 auto 20rpx;
+  border-radius: 50%;
+  background: #fdf4e4;
+  color: #9a6514;
+  font-size: 52rpx;
+  line-height: 1;
 }
 
 .shot__plus--small {
@@ -746,25 +1004,31 @@ function goBack(): void {
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 40rpx 0;
+  width: fit-content;
+  margin: 10rpx auto 24rpx;
+  padding: 14rpx 28rpx;
+  border: 1rpx solid rgba(154, 101, 20, 0.16);
+  border-radius: 999rpx;
+  background: rgba(255, 253, 248, 0.82);
   color: #7a633f;
-  font-size: 26rpx;
+  font-size: 24rpx;
 }
 
 /* 已有表单时只占一条窄提示，不把整页顶下去 */
 .recognizing--inline {
-  justify-content: flex-start;
-  padding: 12rpx 8rpx 20rpx;
-  font-size: 23rpx;
+  margin: 4rpx 0 20rpx 8rpx;
+  padding: 10rpx 22rpx;
+  font-size: 22rpx;
   color: #a08a5f;
 }
 
 .problem {
-  margin: 0 0 20rpx;
-  padding: 22rpx 24rpx;
-  border: 1rpx solid #f0d9b5;
-  border-radius: 18rpx;
-  background: #fdf6e8;
+  margin: 0 0 22rpx;
+  padding: 24rpx 26rpx;
+  border: 1rpx solid rgba(176, 122, 42, 0.26);
+  border-left-width: 5rpx;
+  border-radius: 6rpx 20rpx 20rpx 6rpx;
+  background: linear-gradient(180deg, #fffaf0, #fdf6e8);
 }
 
 .problem__title {
@@ -817,43 +1081,56 @@ function goBack(): void {
   }
 }
 
-.manual {
-  text-align: center;
-  padding: 16rpx 0 32rpx;
-  color: #7a633f;
-  font-size: 24rpx;
-  text-decoration: underline;
-}
-
 .review-badge {
   display: inline-block;
-  margin: 0 8rpx 16rpx;
-  padding: 8rpx 18rpx;
+  margin: 0 8rpx 14rpx;
+  padding: 8rpx 20rpx;
   border-radius: 999rpx;
-  background: #fdf4e4;
+  background: rgba(253, 244, 228, 0.9);
   color: #9a6514;
   font-size: 22rpx;
+  letter-spacing: 0.2rpx;
 }
 
 /* 模型说明日期是从哪张照片判断出来的，方便核对是哪一张拍错了 */
 .date-note {
-  margin: 0 8rpx 20rpx;
-  padding: 16rpx 20rpx;
-  border-radius: 16rpx;
-  background: #fdf9ef;
+  margin: 0 8rpx 22rpx;
+  padding: 4rpx 0 4rpx 20rpx;
+  border-left: 3rpx solid rgba(154, 101, 20, 0.28);
   color: #7a633f;
   font-size: 22rpx;
-  line-height: 1.6;
+  line-height: 1.65;
 }
 
+/* 下划线表单：没有白卡片，字段直接用一条细线分节 */
 .form {
-  padding-top: 8rpx;
-  padding-bottom: 8rpx;
+  padding: 0 8rpx;
+}
+
+/* 识别中被刷新的字段先压暗、暂时不能编辑，防止刚改的内容被识别结果覆盖 */
+.form--busy > .field,
+.form--busy > .field-row,
+.form--busy > .dup {
+  opacity: 0.45;
+  pointer-events: none;
+}
+
+.form-busy {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  margin: 6rpx 0 14rpx;
+  padding: 12rpx 24rpx;
+  border: 1rpx solid rgba(154, 101, 20, 0.18);
+  border-radius: 999rpx;
+  background: rgba(255, 253, 248, 0.9);
+  color: #7a633f;
+  font-size: 23rpx;
 }
 
 .field {
-  padding: 22rpx 0;
-  border-bottom: 1rpx solid #f0e4ca;
+  padding: 22rpx 0 16rpx;
+  border-bottom: 1rpx solid rgba(154, 101, 20, 0.16);
 }
 
 .field:last-child {
@@ -862,7 +1139,7 @@ function goBack(): void {
 
 .field-row {
   display: flex;
-  border-bottom: 1rpx solid #f0e4ca;
+  border-bottom: 1rpx solid rgba(154, 101, 20, 0.16);
 }
 
 .field--half {
@@ -901,10 +1178,11 @@ function goBack(): void {
 .dup {
   display: flex;
   align-items: baseline;
-  margin: 0 0 16rpx;
+  margin: 2rpx 0 6rpx;
   padding: 16rpx 20rpx;
-  border-radius: 16rpx;
-  background: #fcebd4;
+  border-left: 4rpx solid #c98d2e;
+  border-radius: 0 12rpx 12rpx 0;
+  background: rgba(252, 235, 212, 0.72);
 }
 
 .dup__title {
@@ -925,8 +1203,9 @@ function goBack(): void {
 }
 
 .field__label {
-  font-size: 24rpx;
-  color: #826b47;
+  color: #8a7350;
+  font-size: 22rpx;
+  letter-spacing: 0.3rpx;
 }
 
 .field__label-row {
@@ -944,10 +1223,16 @@ function goBack(): void {
 }
 
 .field__input {
-  margin-top: 10rpx;
+  margin-top: 6rpx;
+  height: 52rpx;
+  font-size: 32rpx;
+  line-height: 52rpx;
+  color: #3a2b16;
+}
+
+.field__ph {
+  color: #b7a37a;
   font-size: 30rpx;
-  height: 44rpx;
-  line-height: 44rpx;
 }
 
 .field__hint {
@@ -967,9 +1252,19 @@ function goBack(): void {
 }
 
 .field__value {
-  margin-top: 10rpx;
-  font-size: 30rpx;
+  margin-top: 6rpx;
+  font-size: 32rpx;
+  line-height: 52rpx;
   color: #3a2b16;
+}
+
+/* picker 的值加一个小箭头，让「能点开选」这件事看得出来 */
+.field__value::after {
+  content: '›';
+  float: right;
+  color: #c0ab84;
+  font-size: 34rpx;
+  line-height: 52rpx;
 }
 
 .field__value--empty {
@@ -995,24 +1290,40 @@ function goBack(): void {
   line-height: 1.8;
 }
 
+/* 底部固定主按钮：整条暖色渐隐托住，滚动内容从底下穿过去也不会糊 */
 .footer {
   position: fixed;
-  left: 24rpx;
-  right: 24rpx;
-  bottom: calc(40rpx + env(safe-area-inset-bottom));
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  padding: 34rpx 24rpx calc(28rpx + env(safe-area-inset-bottom));
+  background: linear-gradient(180deg, rgba(246, 229, 194, 0), rgba(246, 229, 194, 0.94) 38%);
+  pointer-events: none;
 }
 
 .footer__btn {
-  background: #3a2b16;
-  color: #ffffff;
-  text-align: center;
-  padding: 28rpx 0;
+  height: 96rpx;
   border-radius: 999rpx;
+  background: linear-gradient(180deg, #ab7522, #8f5c0f);
+  color: #fffdf8;
   font-size: 30rpx;
-  box-shadow: 0 12rpx 28rpx rgba(58, 43, 22, 0.18);
+  font-weight: 600;
+  line-height: 96rpx;
+  letter-spacing: 2rpx;
+  text-align: center;
+  box-shadow: 0 12rpx 28rpx rgba(143, 92, 15, 0.28);
+  pointer-events: auto;
+  transition: transform 0.15s, opacity 0.15s;
+}
+
+.footer__btn--press {
+  transform: scale(0.995);
+  opacity: 0.94;
 }
 
 .footer__btn--busy {
-  opacity: 0.6;
+  opacity: 0.62;
+  pointer-events: none;
 }
 </style>

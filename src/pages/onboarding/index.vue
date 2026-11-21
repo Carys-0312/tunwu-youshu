@@ -3,13 +3,15 @@
  * 初见管家：新注册账号的第一次引导。
  *
  * 只做一件事——给管家起名字、挑性格，保存进本机的 pet_persona。
- * 只有注册成功后才会进来，已有账号登录直接回主页；之后可在「我的 → 我的管家」改。
- * 3D 形象暂时不展示，组件和素材仍保留。
+ * 注册成功的新账号先进来；本机还没走完（完成或跳过）时，重启 App 也会先回到这里。
+ * 已有账号登录直接回主页，之后可在「我的 → 我的管家」改。
+ * 不再展示 3D 形象；这里只保存名字和性格，视觉沿用「囤」字印章。
  */
 import { computed, reactive, ref } from 'vue';
 import { onLoad, onShow } from '@dcloudio/uni-app';
 import { usePersonaStore } from '@/stores/persona';
 import { getSession, type AuthSession } from '@/services/auth';
+import { clearOnboardingPending } from '@/services/onboarding';
 import { PERSONALITY_PRESETS } from '@/constants/personality';
 import {
   DEFAULT_PERSONA,
@@ -106,6 +108,7 @@ async function finish(): Promise<void> {
       personality: draft.personality,
       custom: draft.custom,
     });
+    if (session.value) clearOnboardingPending(session.value.user.id);
     uni.showToast({ title: `${saved.name}记住你啦`, icon: 'none' });
     setTimeout(() => {
       uni.switchTab({ url: '/pages/items/index' });
@@ -119,6 +122,8 @@ async function finish(): Promise<void> {
 }
 
 function skip(): void {
+  // 明确跳过也算走完，不再每次打开都拦一次
+  if (session.value) clearOnboardingPending(session.value.user.id);
   uni.switchTab({ url: '/pages/items/index' });
 }
 </script>

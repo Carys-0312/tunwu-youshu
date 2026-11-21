@@ -28,7 +28,9 @@ import {
 } from '@/services/sync';
 import { fetchMe, getSession, logout, type AuthSession } from '@/services/auth';
 import { rememberSync, runAutoSync } from '@/services/auto-sync';
-import { openGuide } from '@/services/guide';
+import TabBar from '@/components/TabBar.vue';
+import FeatureTour from '@/components/FeatureTour.vue';
+import { startFeatureTour } from '@/services/feature-tour';
 
 const store = useInventoryStore();
 const persona = usePersonaStore();
@@ -79,13 +81,64 @@ try {
 
 const isH5 = computed(() => engine.value === 'IndexedDB');
 
-const notifyHint = computed(() => {
-  if (isH5.value) return '浏览器仅在页面打开时提醒';
-  if (!diagnostics.value.supported) return '当前安装包未包含原生通知模块';
-  if (diagnostics.value.permission !== 'granted') return '等待通知权限';
-  if (!diagnostics.value.exactAlarm) return '已就绪 · 精确闹钟未开';
-  return '已就绪 · App 划掉也能收到';
+type NotifyState = 'h5' | 'unsupported' | 'needs-permission' | 'needs-exact' | 'ready';
+
+const notifyState = computed<NotifyState>(() => {
+  if (isH5.value) return 'h5';
+  if (!diagnostics.value.supported) return 'unsupported';
+  if (diagnostics.value.permission !== 'granted') return 'needs-permission';
+  if (!diagnostics.value.exactAlarm) return 'needs-exact';
+  return 'ready';
 });
+
+/** 通知没开全；状态行随时可以点 */
+const notifyActionable = computed(
+  () => notifyState.value === 'needs-permission' || notifyState.value === 'needs-exact',
+);
+
+/** 用户确实开着临期提醒时，才在页面上方弹出提醒 */
+const notifyNeedsAttention = computed(
+  () => notifyActionable.value && Boolean(settings.value?.enabled),
+);
+
+const notifyTitle = computed(() =>
+  notifyState.value === 'needs-exact' ? '提醒可能会晚到' : '临期提醒还没打开',
+);
+
+const notifyDesc = computed(() =>
+  notifyState.value === 'needs-exact'
+    ? '手机还没允许精确闹钟，通知可能延后几分钟。'
+    : '开启系统通知后，东西快过期时才会提醒你。',
+);
+
+const notifyActionLabel = computed(() =>
+  notifyState.value === 'needs-exact' ? '去设置' : '开启通知',
+);
+
+const notifyStatusLabel = computed(() => {
+  switch (notifyState.value) {
+    case 'h5':
+      return '浏览器仅在页面打开时提醒';
+    case 'unsupported':
+      return '当前安装包不支持系统通知';
+    case 'needs-permission':
+      return '未开启 · 点这里开启';
+    case 'needs-exact':
+      return '已开启 · 精确闹钟未开';
+    default:
+      return '已开启 · App 划掉也能收到';
+  }
+});
+
+function handleNotifyAction(): void {
+  if (notifyState.value === 'needs-exact') {
+    openExactAlarmSetting();
+    return;
+  }
+  if (notifyState.value === 'needs-permission') {
+    void allowNotify();
+  }
+}
 
 const quietLabel = computed(() => {
   if (!settings.value || !settings.value.quiet) return '免打扰已关闭';
@@ -118,7 +171,12 @@ function openFeedback(): void {
   uni.navigateTo({ url: '/pages/feedback/index' });
 }
 
+function openLogs(): void {
+  uni.navigateTo({ url: '/pages/logs/index' });
+}
+
 onShow(async () => {
+  uni.hideTabBar({ animation: false });
   session.value = getSession();
   // 先等本地库就绪，再读提醒设置，否则冷启动时会读不到
   try {
@@ -205,7 +263,7 @@ function openAccount(): void {
 function doLogout(): void {
   uni.showModal({
     title: '退出登录',
-    content: '退出后本机数据仍然保留，但不会再把数据同步到这个账号。',
+    content: '退出后本机数据会保留，并继续关联这个账号；下次在这台设备登录其他账号时，会先提示清除本机数据。',
     confirmText: '退出',
     success: (res) => {
       if (!res.confirm) return;
@@ -326,7 +384,12 @@ async function persist(next: ReminderSettings): Promise<void> {
 
 function toggleEnabled(e: any): void {
   if (!settings.value) return;
-  void persist({ ...settings.value, enabled: Boolean(e.detail.value) });
+  const enabled = Boolean(e.detail.value);
+  void persist({ ...settings.value, enabled });
+  // 用户主动打开临期提醒时，顺手把系统通知权限要下来
+  if (enabled && notifyState.value === 'needs-permission') {
+    void allowNotify();
+  }
 }
 
 function toggleQuiet(e: any): void {
@@ -407,25 +470,6 @@ async function testNotification(): Promise<void> {
     title: '测试通知已登记',
     content: '现在把 App 从最近任务划掉，约 1 分钟后查看通知栏。到点仍能收到，说明 L2 生效。',
     showCancel: false,
-  });
-}
-
-function resetDemo(): void {
-  uni.showModal({
-    title: '重置演示数据',
-    content: '会清空本机现有数据，并恢复成初始假数据。确定继续吗？',
-    confirmText: '重置',
-    confirmColor: '#b8433a',
-    success: async (res) => {
-      if (!res.confirm) return;
-      try {
-        await store.resetDemoData();
-        uni.showToast({ title: '已恢复演示数据', icon: 'none' });
-      } catch (err) {
-        console.error(err);
-        uni.showToast({ title: '重置失败', icon: 'none' });
-      }
-    },
   });
 }
 
@@ -524,7 +568,10 @@ async function importData(): Promise<void> {
 </script>
 
 <template>
-  <view class="page">
+  <view class="page profile-page">
+    <!-- 背景层：暖纸底、右上光晕和细纸纹；不接任何点击 -->
+    <view class="me-deco"></view>
+
     <view class="section-title">
       <text>账号</text>
     </view>
@@ -560,6 +607,32 @@ async function importData(): Promise<void> {
           <view class="account__btn" @click.stop="openLogin('register')">注册</view>
         </view>
       </template>
+    </view>
+
+    <!-- 通知没开全时，一进「我的」就能看到入口；开了就不再打扰 -->
+    <view
+      v-if="notifyNeedsAttention"
+      :class="['notify-alert', `notify-alert--${notifyState}`]"
+      hover-class="notify-alert--tap"
+      @click="handleNotifyAction"
+    >
+      <view class="notify-alert__badge">
+        <text class="notify-alert__icon">🔔</text>
+      </view>
+      <view class="notify-alert__copy">
+        <text class="notify-alert__title">{{ notifyTitle }}</text>
+        <text class="notify-alert__desc">{{ notifyDesc }}</text>
+      </view>
+      <view class="notify-alert__side">
+        <view class="notify-alert__cta">{{ notifyActionLabel }}</view>
+        <text
+          v-if="notifyState === 'needs-permission' && diagnostics.permission === 'denied'"
+          class="notify-alert__link"
+          @click.stop="openNotifySettings"
+        >
+          系统设置
+        </text>
+      </view>
     </view>
 
     <view class="section-title">
@@ -621,7 +694,7 @@ async function importData(): Promise<void> {
       </template>
     </view>
 
-    <view class="section-title">
+    <view class="section-title tour-anchor-reminders">
       <text>提醒</text>
       <text class="muted">{{ quietLabel }}</text>
     </view>
@@ -674,39 +747,25 @@ async function importData(): Promise<void> {
         <text>提醒提前量</text>
         <text class="action__hint">按每种食物自身的保质期自动计算；到期当天也会提醒</text>
       </view>
-      <view v-if="perm !== 'granted'" class="action" @click="allowNotify">
-        <text>允许系统通知</text>
-        <text class="action__hint">
-          {{ perm === 'denied' ? (isH5 ? '已被浏览器拒绝' : '去系统设置开启') : perm === 'unsupported' ? '当前环境不支持' : '点这里授权' }}
-        </text>
-      </view>
       <view class="action">
-        <text>系统级提醒</text>
-        <text class="action__hint">{{ notifyHint }}</text>
+        <text>系统通知</text>
+        <view
+          :class="['notify-status', notifyActionable ? 'notify-status--action' : '']"
+          @click="notifyActionable ? handleNotifyAction() : null"
+        >
+          <view :class="['notify-status__dot', `notify-status__dot--${notifyState}`]" />
+          <text :class="['action__hint', notifyActionable ? 'notify-status__link' : '']">
+            {{ notifyStatusLabel }}
+          </text>
+        </view>
       </view>
-      <view
-        v-if="!isH5 && diagnostics.supported && diagnostics.permission === 'granted' && !diagnostics.exactAlarm"
-        class="action"
-        @click="openExactAlarmSetting"
-      >
-        <text>允许精确闹钟</text>
-        <text class="action__hint">让提醒准点触发</text>
-      </view>
-      <view
-        v-if="!isH5 && diagnostics.permission === 'denied'"
-        class="action"
-        @click="openNotifySettings"
-      >
-        <text>去系统通知设置</text>
-        <text class="action__hint">打开「囤物有数」的通知权限</text>
-      </view>
-      <view v-if="!isH5" class="action" @click="testNotification">
+      <view v-if="!isH5 && diagnostics.supported" class="action" @click="testNotification">
         <text>测试系统通知</text>
         <text class="action__hint">1 分钟后触发，可划掉 App 验证</text>
       </view>
     </view>
 
-    <view class="section-title">
+    <view class="section-title tour-anchor-backup">
       <text>备份与恢复</text>
       <text class="muted">换机前先导出</text>
     </view>
@@ -726,21 +785,21 @@ async function importData(): Promise<void> {
       <text class="muted">v{{ appVersion }}</text>
     </view>
     <view class="card actions">
-      <view class="action" @click="openGuide">
-        <text>新手指南</text>
-        <text class="action__hint">再看一遍主要功能 ›</text>
-      </view>
       <view class="action" @click="openFeedback">
         <text>意见反馈</text>
         <text class="action__hint">告诉我们哪里不好用 ›</text>
       </view>
+      <view class="action" @click="openLogs">
+        <text>运行日志</text>
+        <text class="action__hint">只在本机 · 排查问题用 ›</text>
+      </view>
+      <view class="action" @click="startFeatureTour">
+        <text>功能引导</text>
+        <text class="action__hint">再看一遍怎么用</text>
+      </view>
       <view class="action">
         <text>囤物有数</text>
         <text class="action__hint">本地优先 · 可选账号</text>
-      </view>
-      <view class="action action--danger" @click="resetDemo">
-        <text>重置演示数据</text>
-        <text class="action__hint">仅用于演示</text>
       </view>
     </view>
 
@@ -749,10 +808,96 @@ async function importData(): Promise<void> {
     </view>
 
     <view v-if="loggedIn" class="logout-btn" @click="doLogout">退出登录</view>
+
+    <TabBar current="profile" />
+    <FeatureTour current="profile" />
   </view>
 </template>
 
 <style>
+/* 导航栏露出的那一条也跟着纸色走，别和页内容差一截 */
+page {
+  background: #fdf3dd;
+}
+
+/* ---------- 背景：暖纸渐变 + 光晕 + 纸纹，卡片做成半透明纸片 ---------- */
+.profile-page {
+  position: relative;
+  background:
+    radial-gradient(110% 24% at 12% 100%, rgba(240, 211, 160, 0.5), rgba(240, 211, 160, 0) 70%),
+    linear-gradient(180deg, #fdf3dd 0%, #f8e9c9 42%, #f4e2bd 100%);
+}
+
+.me-deco {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+/* 背景层垫在下面，内容各自抬一层，卡片才压得住纸纹 */
+.profile-page > .section-title,
+.profile-page > .card,
+.profile-page > .footnote,
+.profile-page > .logout-btn {
+  position: relative;
+  z-index: 1;
+}
+
+/* 右上角一小片暖光，和登录页同一束光，但只落在页顶 */
+.me-deco::before {
+  content: '';
+  position: absolute;
+  top: -160rpx;
+  right: -120rpx;
+  width: 720rpx;
+  height: 620rpx;
+  border-radius: 50%;
+  background: radial-gradient(circle, rgba(255, 224, 154, 0.9), rgba(255, 224, 154, 0) 68%);
+}
+
+/* 纸纹：近看才有的暖色网点，远看只是纸的颗粒 */
+.me-deco::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(rgba(154, 101, 20, 0.6) 1rpx, transparent 1.6rpx);
+  background-size: 18rpx 18rpx;
+  opacity: 0.05;
+}
+
+/* 卡片从纯白改成半透明暖白：背景的光和纸纹能透上来，不再是白块 */
+.profile-page .card {
+  background: rgba(255, 253, 246, 0.78);
+  border: 1rpx solid rgba(154, 101, 20, 0.09);
+  box-shadow: 0 12rpx 30rpx rgba(143, 92, 15, 0.06);
+}
+
+.profile-page .logout-btn {
+  background: rgba(255, 253, 246, 0.82);
+  border: 1rpx solid rgba(154, 101, 20, 0.09);
+}
+
+/* 卡片变半透明后，次要按钮要补一层暖底和细边，不然会陷进卡片里 */
+.profile-page .account__btn {
+  background: rgba(248, 238, 214, 0.9);
+  border: 1rpx solid rgba(154, 101, 20, 0.14);
+}
+
+.profile-page .account__btn--main {
+  background: #3a2b16;
+  border-color: #3a2b16;
+  color: #ffffff;
+}
+
+.profile-page .quiet {
+  background: rgba(253, 249, 240, 0.72);
+}
+
 .account__row {
   display: flex;
   align-items: center;
@@ -938,6 +1083,135 @@ async function importData(): Promise<void> {
 
 .action--stack > .action__hint {
   margin-top: 10rpx;
+}
+
+/* 通知没开全时，在「我的」页上方直接给出入口 */
+.notify-alert {
+  display: flex;
+  align-items: center;
+  margin-bottom: 24rpx;
+  padding: 24rpx 24rpx 24rpx 22rpx;
+  border-radius: 24rpx;
+  border: 1rpx solid #efd19b;
+  background:
+    radial-gradient(circle at 8% 20%, rgba(255, 255, 255, 0.85), rgba(255, 255, 255, 0) 45%),
+    linear-gradient(135deg, #fff8e9 0%, #fdeccb 100%);
+  box-shadow: 0 12rpx 30rpx rgba(154, 101, 20, 0.1);
+}
+
+.notify-alert--needs-exact {
+  border-color: #ecd9a9;
+  background: linear-gradient(135deg, #fffaf0 0%, #f9f1dd 100%);
+}
+
+.notify-alert--tap {
+  opacity: 0.86;
+}
+
+.notify-alert__badge {
+  flex: none;
+  width: 68rpx;
+  height: 68rpx;
+  margin-right: 18rpx;
+  border-radius: 50%;
+  background: #f6dfae;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.notify-alert--needs-exact .notify-alert__badge {
+  background: #f2e7c8;
+}
+
+.notify-alert__icon {
+  font-size: 34rpx;
+  line-height: 1;
+}
+
+.notify-alert__copy {
+  flex: 1;
+  min-width: 0;
+}
+
+.notify-alert__title {
+  display: block;
+  font-size: 29rpx;
+  font-weight: 600;
+  line-height: 1.45;
+  color: #8a5410;
+}
+
+.notify-alert__desc {
+  display: block;
+  margin-top: 4rpx;
+  font-size: 23rpx;
+  line-height: 1.55;
+  color: #826b47;
+}
+
+.notify-alert__side {
+  flex: none;
+  margin-left: 18rpx;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+}
+
+.notify-alert__cta {
+  padding: 14rpx 26rpx;
+  border-radius: 999rpx;
+  background: #9a6514;
+  color: #fffdf8;
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.2;
+  box-shadow: 0 8rpx 18rpx rgba(154, 101, 20, 0.24);
+}
+
+.notify-alert__link {
+  margin-top: 10rpx;
+  font-size: 21rpx;
+  color: #9a6514;
+  text-decoration: underline;
+}
+
+/* 提醒卡片里的系统通知状态 */
+.notify-status {
+  display: flex;
+  align-items: center;
+  max-width: 64%;
+}
+
+.notify-status--action {
+  cursor: pointer;
+}
+
+.notify-status__dot {
+  flex: none;
+  width: 14rpx;
+  height: 14rpx;
+  margin-right: 12rpx;
+  border-radius: 50%;
+  background: #b8a98c;
+}
+
+.notify-status__dot--ready {
+  background: #4f7a4a;
+}
+
+.notify-status__dot--needs-permission {
+  background: #d97706;
+  box-shadow: 0 0 0 6rpx rgba(217, 119, 6, 0.12);
+}
+
+.notify-status__dot--needs-exact {
+  background: #d9a33b;
+}
+
+.notify-status__link {
+  color: #9a6514;
+  text-decoration: underline;
 }
 
 .quiet {

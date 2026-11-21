@@ -50,14 +50,6 @@
       }
     },
     {
-      "path": "pages/guide/index",
-      "style": {
-        "navigationStyle": "custom",
-        "navigationBarTitleText": "新手指南",
-        "disableScroll": true
-      }
-    },
-    {
       "path": "pages/capture/index",
       "style": {
         "navigationBarTitleText": "拍照入库"
@@ -103,6 +95,12 @@
       "path": "pages/item-detail/index",
       "style": {
         "navigationBarTitleText": "物品详情"
+      }
+    },
+    {
+      "path": "pages/logs/index",
+      "style": {
+        "navigationBarTitleText": "运行日志"
       }
     }
   ],

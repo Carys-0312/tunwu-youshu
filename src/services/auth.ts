@@ -4,6 +4,8 @@
  */
 
 import { API_BASE } from './api';
+import { httpRequest, parseJsonBody, type HttpMethod } from './http';
+import { logInfo } from './logger';
 
 export interface AuthUser {
   id: string;
@@ -11,6 +13,8 @@ export interface AuthUser {
   displayName: string;
   /** data URL；空字符串或 null 表示没设置头像 */
   avatar?: string | null;
+  /** 已验证的绑定邮箱；null 表示没绑定 */
+  email?: string | null;
 }
 
 export interface AuthSession {
@@ -86,24 +90,29 @@ export function authHeader(): Record<string, string> {
 }
 
 async function request<T>(path: string, init: RequestInit): Promise<T> {
-  let res: Response;
+  let res;
   try {
-    res = await fetch(`${API_BASE}${path}`, init);
+    res = await httpRequest({
+      url: `${API_BASE}${path}`,
+      method: (init.method as HttpMethod) ?? 'GET',
+      header: init.headers as Record<string, string>,
+      data: parseJsonBody(init.body),
+      timeout: 20000,
+    });
   } catch {
-    throw new Error('连不上服务端，检查电脑和手机是否在同一网络');
+    throw new Error('连不上服务端，检查手机网络后再试');
   }
 
-  const body = await res.text();
   let parsed: Record<string, any> | null = null;
-  if (body) {
+  if (res.body) {
     try {
-      parsed = JSON.parse(body);
+      parsed = JSON.parse(res.body);
     } catch {
       // 网关错误页之类
     }
   }
 
-  if (!res.ok) {
+  if (res.status < 200 || res.status >= 300) {
     if (res.status === 401) clearSession();
     throw new Error(parsed?.error || `请求失败（${res.status}）`);
   }
@@ -128,6 +137,7 @@ export async function register(
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ username, password, displayName: displayName || null }),
   });
+  logInfo('账号', `注册成功：${username}`, `用户 ${session.user?.id ?? ''}`);
   return keep(session);
 }
 
@@ -137,10 +147,12 @@ export async function login(username: string, password: string): Promise<AuthSes
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ username, password }),
   });
+  logInfo('账号', `登录成功：${username}`, `用户 ${session.user?.id ?? ''}`);
   return keep(session);
 }
 
 export function logout(): void {
+  logInfo('账号', '退出登录');
   clearSession();
 }
 
@@ -155,6 +167,61 @@ export async function resetPassword(
     headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
     body: JSON.stringify({ username, recoveryCode, newPassword }),
   });
+  logInfo('账号', `用找回码重设密码：${username}`);
+  return keep(session);
+}
+
+/** 登录状态下：给邮箱发绑定验证码 */
+export async function requestEmailBindCode(email: string): Promise<void> {
+  await request<{ ok: boolean }>('/api/auth/email/code', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeader(),
+    },
+    body: JSON.stringify({ email }),
+  });
+}
+
+/** 登录状态下：用验证码确认绑定邮箱 */
+export async function bindEmail(email: string, code: string): Promise<AuthUser> {
+  const user = await request<AuthUser>('/api/auth/email/bind', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Accept: 'application/json',
+      ...authHeader(),
+    },
+    body: JSON.stringify({ email, code }),
+  });
+  const session = getSession();
+  if (session) saveSession({ ...session, user });
+  logInfo('账号', `绑定邮箱：${email}`);
+  return user;
+}
+
+/** 忘记密码第一步：给账号绑定邮箱发验证码（不暴露账号是否存在） */
+export async function requestPasswordResetCode(username: string): Promise<void> {
+  await request<{ ok: boolean }>('/api/auth/password-reset-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username }),
+  });
+}
+
+/** 忘记密码第二步：用户名 + 邮箱验证码 + 新密码；成功后直接拿到登录态 */
+export async function resetPasswordByEmail(
+  username: string,
+  code: string,
+  newPassword: string,
+): Promise<AuthSession> {
+  const session = await request<AuthSession>('/api/auth/password-reset-email', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+    body: JSON.stringify({ username, code, newPassword }),
+  });
+  logInfo('账号', `用邮箱验证码重设密码：${username}`);
   return keep(session);
 }
 
@@ -172,6 +239,7 @@ export async function generateRecoveryCode(currentPassword: string): Promise<str
   if (!result.recoveryCode) {
     throw new Error('服务端没有返回找回码');
   }
+  logInfo('账号', '生成了新的找回码');
   return result.recoveryCode;
 }
 

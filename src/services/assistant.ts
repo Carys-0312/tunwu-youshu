@@ -6,7 +6,7 @@ import { API_BASE } from './api';
 import type { InventoryRow } from '@/types/models';
 import type { PetPersona } from '@/types/pet';
 import { displayCategory } from '@/constants/categories';
-import { todayISO } from '@/utils/date';
+import { daysBetween, todayISO } from '@/utils/date';
 
 export interface ChatTurn {
   role: 'user' | 'assistant';
@@ -26,6 +26,8 @@ interface InventoryPayload {
     low: boolean;
     shared: boolean;
     storage: string | null;
+    /** 入库到今天过了几天（今天入库为 0），用来回答「最近存了什么」 */
+    addedDaysAgo: number;
   }>;
   weeklyConsumed: number;
   weeklyAdded: number;
@@ -35,8 +37,9 @@ function buildSnapshot(
   rows: InventoryRow[],
   weekly: { consumed: number; added: number },
 ): InventoryPayload {
+  const today = todayISO();
   return {
-    today: todayISO(),
+    today,
     // 服务端也会截断，这里先截一次，避免把大库存整包发出去
     items: rows.slice(0, 300).map((row) => ({
       name: row.item.name,
@@ -49,6 +52,8 @@ function buildSnapshot(
       low: row.isLowStock,
       shared: row.item.is_shared === 1,
       storage: row.item.storage_text,
+      // 入库日期在 created_at 里（YYYY-MM-DD HH:mm:ss），换算成「几天前」随快照带上
+      addedDaysAgo: Math.max(0, daysBetween(row.item.created_at.slice(0, 10), today)),
     })),
     weeklyConsumed: weekly.consumed,
     weeklyAdded: weekly.added,
@@ -73,7 +78,7 @@ function post(url: string, data: unknown, who: string): Promise<RawResponse> {
         const body = typeof res.data === 'string' ? res.data : JSON.stringify(res.data ?? '');
         resolve({ status: res.statusCode ?? 0, body });
       },
-      fail: () => reject(new Error(`连不上${who}，检查电脑和手机是否在同一网络`)),
+      fail: () => reject(new Error(`连不上${who}，检查手机网络后再试`)),
     });
   });
 }

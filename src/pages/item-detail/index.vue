@@ -3,6 +3,7 @@ import { computed, ref } from 'vue';
 import { onLoad, onShow } from '@dcloudio/uni-app';
 import { useInventoryStore } from '@/stores/inventory';
 import { useConsumeUndo } from '@/composables/useConsumeUndo';
+import FeatureTour from '@/components/FeatureTour.vue';
 import {
   addItemToShopping,
   loadItemDetail,
@@ -160,30 +161,58 @@ async function applyPhoto(source: 'camera' | 'album'): Promise<void> {
 
 function changeExpiry(batch: BatchView, e: any): void {
   const value = String(e.detail.value);
-  if (!value || value === batch.expiry) return;
+  if (!value || value === (batch.expiry_date ?? '')) return;
   updateBatch(batch.id, { expiry_date: value })
     .then(load)
     .then(() => toast('保质期已更新'))
     .catch(() => toast('保存失败'));
 }
 
+/** 记录/修改开封；months=0 表示只记录开封，不设开封后保质期 */
+async function saveOpened(batch: BatchView, months: number, resetDate: boolean): Promise<void> {
+  try {
+    await updateBatch(batch.id, {
+      opened_at: resetDate ? todayISO() : batch.opened_at,
+      pao_months: months > 0 ? months : null,
+    });
+    await load();
+    toast(months > 0 ? `已开封，按 ${months} 个月算` : '已记录开封');
+  } catch {
+    toast('保存失败');
+  }
+}
+
 function markOpened(batch: BatchView): void {
   uni.showActionSheet({
     itemList: PAO_LABELS,
-    success: async (res) => {
-      const months = PAO_MONTHS[res.tapIndex] ?? 0;
-      try {
-        await updateBatch(batch.id, {
-          opened_at: todayISO(),
-          pao_months: months > 0 ? months : null,
-        });
-        await load();
-        toast(months > 0 ? `已开封，按 ${months} 个月算` : '已记录开封');
-      } catch {
-        toast('保存失败');
-      }
+    success: (res) => {
+      void saveOpened(batch, PAO_MONTHS[res.tapIndex] ?? 0, true);
     },
   });
+}
+
+/** 已经开封的行点进来：改开封后保质期，或者清掉这次开封记录 */
+function editOpened(batch: BatchView): void {
+  uni.showActionSheet({
+    itemList: [...PAO_LABELS, '清除开封记录'],
+    success: (res) => {
+      if (res.tapIndex === PAO_LABELS.length) {
+        clearOpened(batch);
+        return;
+      }
+      void saveOpened(batch, PAO_MONTHS[res.tapIndex] ?? 0, false);
+    },
+  });
+}
+
+async function clearOpened(batch: BatchView): Promise<void> {
+  try {
+    await updateBatch(batch.id, { opened_at: null, pao_months: null });
+    await load();
+    toast('已清除开封记录');
+  } catch {
+    toast('保存失败');
+  }
 }
 </script>
 
@@ -241,11 +270,21 @@ function markOpened(batch: BatchView): void {
             </text>
           </view>
 
-          <view class="batch__row">
-            <text class="batch__label">保质期</text>
-            <picker mode="date" :value="batch.expiry || todayISO()" @change="changeExpiry(batch, $event)">
-              <text class="batch__value">{{ batch.expiry ?? '未填写' }}</text>
+          <view class="batch__row tour-anchor-edit">
+            <text class="batch__label">印刷到期</text>
+            <picker mode="date" :value="batch.expiry_date || todayISO()" @change="changeExpiry(batch, $event)">
+              <text class="batch__value">{{ batch.expiry_date ?? '未填写' }}</text>
             </picker>
+          </view>
+
+          <view v-if="batch.expiry && batch.expiry !== batch.expiry_date" class="batch__row">
+            <text class="batch__label">实际到期</text>
+            <text class="batch__value batch__value--real">
+              {{ batch.expiry }}
+              <text v-if="batch.pao_months" class="batch__note">
+                · 按开封后 {{ batch.pao_months }} 个月
+              </text>
+            </text>
           </view>
 
           <view class="batch__row">
@@ -260,8 +299,8 @@ function markOpened(batch: BatchView): void {
 
           <view class="batch__row">
             <text class="batch__label">开封</text>
-            <text v-if="batch.opened_at" class="batch__value">
-              {{ batch.opened_at }}<text v-if="batch.pao_months"> · {{ batch.pao_months }} 个月内用完</text>
+            <text v-if="batch.opened_at" class="batch__value batch__link" @click="editOpened(batch)">
+              {{ batch.opened_at }}<text v-if="batch.pao_months"> · 开封后 {{ batch.pao_months }} 个月</text>
             </text>
             <text v-else class="batch__link" @click="markOpened(batch)">标记今天开封</text>
           </view>
@@ -297,6 +336,7 @@ function markOpened(batch: BatchView): void {
         </text>
         <text class="undo-bar__btn" @click="undo">撤销</text>
       </view>
+      <FeatureTour current="detail" />
     </template>
   </view>
 </template>
@@ -304,11 +344,11 @@ function markOpened(batch: BatchView): void {
 <style>
 .photo {
   position: relative;
-  width: 280rpx;
-  height: 320rpx;
+  width: 200rpx;
+  height: 230rpx;
   flex-shrink: 0;
   margin-left: 24rpx;
-  border-radius: 24rpx;
+  border-radius: 20rpx;
   overflow: hidden;
   background: #ffffff;
 }
@@ -333,25 +373,25 @@ function markOpened(batch: BatchView): void {
 }
 
 .photo__emoji {
-  font-size: 88rpx;
+  font-size: 68rpx;
   line-height: 1;
 }
 
 .photo__hint {
-  margin-top: 12rpx;
-  font-size: 24rpx;
+  margin-top: 10rpx;
+  font-size: 22rpx;
   color: rgba(255, 255, 255, 0.78);
 }
 
 .photo__badge {
   position: absolute;
-  right: 12rpx;
-  bottom: 12rpx;
-  padding: 4rpx 16rpx;
+  right: 10rpx;
+  bottom: 10rpx;
+  padding: 2rpx 12rpx;
   border-radius: 999rpx;
   background: rgba(0, 0, 0, 0.45);
   color: #ffffff;
-  font-size: 22rpx;
+  font-size: 20rpx;
 }
 
 .head {
@@ -447,6 +487,18 @@ function markOpened(batch: BatchView): void {
 
 .batch__value {
   color: #3a2b16;
+}
+
+/* 开封后按 PAO 算出来的实际到期日，比印刷日期更值得注意 */
+.batch__value--real {
+  color: #9a6514;
+  font-weight: 600;
+}
+
+.batch__note {
+  color: #826b47;
+  font-size: 22rpx;
+  font-weight: 400;
 }
 
 .batch__link {

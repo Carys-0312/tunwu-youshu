@@ -4,6 +4,7 @@
  */
 
 import { API_BASE } from './api';
+import { logDetail, logInfo, logWarn } from './logger';
 
 export interface RecognitionConfidence {
   name: number;
@@ -195,6 +196,16 @@ export async function recognizeImages(paths: string[], roles: string[] = []): Pr
   const images = paths.filter(Boolean);
   if (!images.length) throw new RecognizeError('没有图片', 'request');
 
-  const { items } = await upload(images, roles.slice(0, images.length));
-  return items;
+  try {
+    const { items, model } = await upload(images, roles.slice(0, images.length));
+    logInfo(
+      '识别',
+      `识别完成：${items.length ? `${items.length} 件` : '没找到包装'}`,
+      `${images.length} 张照片${model ? ` · ${model}` : ''}`,
+    );
+    return items;
+  } catch (err) {
+    logWarn('识别', '识别失败', logDetail(err));
+    throw err;
+  }
 }

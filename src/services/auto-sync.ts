@@ -6,9 +6,12 @@
 
 import type { TableName } from '@/types/models';
 import { TABLES } from '@/db/schema';
-import { readAllTables, replaceAllTables } from '@/db/repo';
+import { readAllTables, removeDemoRows, replaceAllTables } from '@/db/repo';
+import { isDemoSnapshot, stripDemoRows } from '@/db/demo';
 import { getSession } from './auth';
+import { getLocalOwner, setLocalOwner } from './local-data-owner';
 import { fetchSyncStatus, pushSnapshot, pullSnapshot } from './sync';
+import { logDetail, logInfo, logWarn } from './logger';
 
 export interface AutoSyncHooks {
   /** 等本地库准备好再算指纹，由 App 启动时注入 */
@@ -30,12 +33,30 @@ const RETRY_COOLDOWN_MS = 60_000;
 
 let hooks: AutoSyncHooks = {};
 let running = false;
+/** 登录 / 注册 / 找回密码正在处理本机数据归属时暂停同步，避免把旧账号的数据推出去 */
+let suspended = false;
 let timer: ReturnType<typeof setInterval> | null = null;
 let lastRemoteCheck = 0;
 let retryAfter = 0;
+/** 离线时每 15 秒重试一次，别把日志刷满；失败提示最多 5 分钟记一条 */
+let lastFailureLogAt = 0;
 
 export function configureAutoSync(next: AutoSyncHooks): void {
   hooks = { ...hooks, ...next };
+}
+
+/** 账号切换期间调用，处理完本机数据归属后必须恢复 */
+export function setAutoSyncSuspended(value: boolean): void {
+  suspended = value;
+}
+
+/** 归属不一致只提示一次，避免每 15 秒刷一条日志 */
+let ownerWarnFor = '';
+
+function warnOwnerMismatch(userId: string): void {
+  if (ownerWarnFor === userId) return;
+  ownerWarnFor = userId;
+  logWarn('同步', '本机数据属于其他账号，已跳过同步', '退出后重新登录当前账号会自动处理');
 }
 
 function stateKey(userId: string): string {
@@ -85,7 +106,37 @@ async function localChecksum(): Promise<string> {
 
 async function pullAndApply(): Promise<number> {
   const snapshot = await pullSnapshot();
+
+  if (isDemoSnapshot(snapshot.data)) {
+    // 服务器上只有演示数据（早期注册时被推上去的）：不拉回本地；
+    // 先清掉本机残留的演示行，再推本机快照把服务器覆盖掉
+    const removed = await removeDemoRows();
+    const result = await pushSnapshot(true);
+    logInfo(
+      '同步',
+      removed ? `服务器上是演示数据；本机也清掉了 ${removed} 处，已覆盖服务器快照` : '服务器上是演示数据，已用本机数据覆盖',
+      `旧修订 ${snapshot.revision} → 新修订 ${result.revision}`,
+    );
+    await hooks.onApplied?.();
+    return result.revision;
+  }
+
+  const cleaned = stripDemoRows(snapshot.data);
+  if (cleaned.changed) {
+    // 服务器快照混着演示数据和真实数据：应用清理后的版本，并把干净快照推回去
+    await replaceAllTables(cleaned.data);
+    const result = await pushSnapshot(!(cleaned.data.item?.length));
+    logInfo(
+      '同步',
+      `服务器快照里有 ${cleaned.changedRows} 处演示数据，已清理并回写`,
+      `旧修订 ${snapshot.revision} → 新修订 ${result.revision}`,
+    );
+    await hooks.onApplied?.();
+    return result.revision;
+  }
+
   await replaceAllTables(snapshot.data);
+  logInfo('同步', '已拉取服务器数据', `修订 ${snapshot.revision}`);
   await hooks.onApplied?.();
   return snapshot.revision;
 }
@@ -110,12 +161,31 @@ export async function rememberSync(revision: number): Promise<void> {
 export async function runAutoSync(options: { checkRemote?: boolean } = {}): Promise<void> {
   const session = getSession();
   if (!session) return;
-  if (running || Date.now() < retryAfter) return;
+  if (suspended || running || Date.now() < retryAfter) return;
 
   running = true;
   try {
     await hooks.ensureReady?.();
     const userId = session.user.id;
+
+    // 本机数据必须属于当前账号才允许同步。登录流程会先处理归属；
+    // 老版本升级没有归属记录时，沿用旧行为把当前登录态视为数据主人。
+    const owner = getLocalOwner();
+    if (owner === undefined) {
+      setLocalOwner(userId);
+    } else if (owner !== userId) {
+      warnOwnerMismatch(userId);
+      return;
+    }
+
+    // 登录状态下本机不该再有任何演示数据：清掉后再算指纹，算出来的就是干净快照
+    try {
+      const removed = await removeDemoRows();
+      if (removed) logInfo('同步', `已清理本机 ${removed} 处演示数据`);
+    } catch (err) {
+      console.warn('[auto-sync] 清理本机演示数据失败', err);
+    }
+
     const checksum = await localChecksum();
     const state = loadState(userId);
     const dirty = !state || state.checksum !== checksum;
@@ -146,10 +216,15 @@ export async function runAutoSync(options: { checkRemote?: boolean } = {}): Prom
     // 本机有新改动：以本机为准推送
     const result = await pushSnapshot();
     saveState(userId, { revision: result.revision, checksum });
+    logInfo('同步', '已推送本机数据', `修订 ${result.revision}`);
   } catch (err) {
     // 离线、服务端拒绝覆盖等情况都不打扰用户，过一会儿再试
     retryAfter = Date.now() + RETRY_COOLDOWN_MS;
     console.warn('[auto-sync] 本次同步跳过', err);
+    if (Date.now() - lastFailureLogAt > 5 * 60_000) {
+      lastFailureLogAt = Date.now();
+      logWarn('同步', '同步没成功，稍后自动重试', logDetail(err));
+    }
   } finally {
     running = false;
   }

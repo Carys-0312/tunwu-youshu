@@ -3,13 +3,15 @@
  * 个人信息：换头像、改昵称、改密码、生成找回码。
  * 资料存在服务端账号里，登录同一账号的其他设备也能看到。
  */
-import { computed, reactive, ref } from 'vue';
+import { computed, onUnmounted, reactive, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
 import {
+  bindEmail,
   changePassword,
   fetchMe,
   generateRecoveryCode,
   getSession,
+  requestEmailBindCode,
   updateProfile,
   type AuthSession,
 } from '@/services/auth';
@@ -19,6 +21,17 @@ const session = ref<AuthSession | null>(getSession());
 const nickname = ref('');
 const avatar = ref('');
 const avatarChanged = ref(false);
+const boundEmail = ref('');
+
+// 绑定邮箱：发验证码 → 60 秒倒计时 → 确认
+const emailOpen = ref(false);
+const emailInput = ref('');
+const emailCode = ref('');
+const emailSending = ref(false);
+const emailBinding = ref(false);
+const emailError = ref('');
+const emailCountdown = ref(0);
+let emailTimer: ReturnType<typeof setInterval> | null = null;
 
 const savingProfile = ref(false);
 const savingPassword = ref(false);
@@ -52,12 +65,14 @@ onShow(async () => {
   session.value = getSession();
   nickname.value = session.value?.user.displayName || '';
   avatar.value = session.value?.user.avatar || '';
+  boundEmail.value = session.value?.user.email || '';
 
   try {
     const user = await fetchMe();
     session.value = getSession();
     nickname.value = user.displayName || '';
     avatar.value = user.avatar || '';
+    boundEmail.value = user.email || '';
     avatarChanged.value = false;
   } catch (err) {
     // 拉不到最新资料就先按本机缓存的显示，不影响改名和改密码
@@ -175,6 +190,91 @@ function copyRecoveryCode(): void {
     success: () => uni.showToast({ title: '找回码已复制', icon: 'none' }),
   });
 }
+
+function stopEmailTimer(): void {
+  if (emailTimer) {
+    clearInterval(emailTimer);
+    emailTimer = null;
+  }
+}
+
+function openEmailBind(): void {
+  emailOpen.value = true;
+  emailInput.value = boundEmail.value || '';
+  emailCode.value = '';
+  emailError.value = '';
+  emailCountdown.value = 0;
+  stopEmailTimer();
+}
+
+function closeEmailBind(): void {
+  if (emailSending.value || emailBinding.value) return;
+  emailOpen.value = false;
+  stopEmailTimer();
+}
+
+function startEmailCountdown(seconds = 60): void {
+  stopEmailTimer();
+  emailCountdown.value = seconds;
+  emailTimer = setInterval(() => {
+    emailCountdown.value -= 1;
+    if (emailCountdown.value <= 0) stopEmailTimer();
+  }, 1000);
+}
+
+async function sendEmailCode(): Promise<void> {
+  if (emailSending.value || emailCountdown.value > 0) return;
+  emailError.value = '';
+
+  const email = emailInput.value.trim();
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    emailError.value = '邮箱格式不太对';
+    return;
+  }
+
+  emailSending.value = true;
+  try {
+    await requestEmailBindCode(email);
+    startEmailCountdown(60);
+    uni.showToast({ title: '验证码已发送，检查邮箱', icon: 'none' });
+  } catch (err) {
+    emailError.value = err instanceof Error ? err.message : '发送失败，请重试';
+  } finally {
+    emailSending.value = false;
+  }
+}
+
+async function confirmEmailBind(): Promise<void> {
+  if (emailBinding.value) return;
+  emailError.value = '';
+
+  const email = emailInput.value.trim();
+  const code = emailCode.value.replace(/\D/g, '');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    emailError.value = '邮箱格式不太对';
+    return;
+  }
+  if (code.length !== 6) {
+    emailError.value = '验证码是 6 位数字';
+    return;
+  }
+
+  emailBinding.value = true;
+  try {
+    const user = await bindEmail(email, code);
+    boundEmail.value = user.email || email;
+    session.value = getSession();
+    emailOpen.value = false;
+    stopEmailTimer();
+    uni.showToast({ title: '邮箱已绑定', icon: 'success' });
+  } catch (err) {
+    emailError.value = err instanceof Error ? err.message : '绑定失败，请重试';
+  } finally {
+    emailBinding.value = false;
+  }
+}
+
+onUnmounted(stopEmailTimer);
 </script>
 
 <template>
@@ -224,6 +324,23 @@ function copyRecoveryCode(): void {
       <view v-if="profileError" class="error">{{ profileError }}</view>
       <view :class="['btn', savingProfile ? 'btn--busy' : '']" @click="saveProfile">
         {{ savingProfile ? '保存中…' : '保存' }}
+      </view>
+    </view>
+
+    <view class="section-title">
+      <text>邮箱</text>
+      <text class="muted">{{ boundEmail ? '已绑定' : '未绑定' }}</text>
+    </view>
+    <view class="card">
+      <view class="field">
+        <text class="field__label">绑定邮箱</text>
+        <view class="field__value">{{ boundEmail || '还没有绑定' }}</view>
+      </view>
+      <view class="recovery-note">
+        绑定后，忘记密码可以直接用邮箱验证码重置，不用再依赖找回码。邮箱只用于登录验证，不会收到其他消息。
+      </view>
+      <view class="btn" @click="openEmailBind">
+        {{ boundEmail ? '更换邮箱' : '绑定邮箱' }}
       </view>
     </view>
 
@@ -289,7 +406,7 @@ function copyRecoveryCode(): void {
     </view>
     <view class="card">
       <view class="recovery-note">
-        忘记密码时，用找回码就能重设，不需要邮箱或短信。找回码只显示一次，生成新的以后旧码立即失效。
+        忘了密码时，优先用上面绑定的邮箱验证码重置；没绑邮箱就用这串找回码。找回码只显示一次，生成新的以后旧码立即失效。
       </view>
       <view class="field">
         <text class="field__label">当前密码</text>
@@ -324,6 +441,52 @@ function copyRecoveryCode(): void {
           建议截图保存。忘记密码时，用「用户名 + 这串码 + 新密码」重设。
         </view>
         <view class="btn" @click="recoveryOpen = false">我已保存</view>
+      </view>
+    </view>
+
+    <!-- 绑定邮箱：邮箱 + 验证码 -->
+    <view v-if="emailOpen" class="code-modal" @click="closeEmailBind">
+      <view class="code-sheet" @click.stop>
+        <view class="code-sheet__title">{{ boundEmail ? '更换邮箱' : '绑定邮箱' }}</view>
+        <view class="code-sheet__desc">验证码会发到这个邮箱，10 分钟内有效。</view>
+
+        <view class="field">
+          <text class="field__label">邮箱</text>
+          <input
+            v-model="emailInput"
+            class="field__input"
+            type="text"
+            placeholder="name@example.com"
+            :maxlength="120"
+            :disabled="emailBinding"
+          />
+        </view>
+
+        <view class="field">
+          <text class="field__label">验证码</text>
+          <view class="email-code-row">
+            <input
+              v-model="emailCode"
+              class="field__input email-code-row__input"
+              type="number"
+              placeholder="6 位数字"
+              :maxlength="6"
+              :disabled="emailBinding"
+            />
+            <view
+              :class="['email-code-row__btn', emailCountdown > 0 || emailSending ? 'email-code-row__btn--off' : '']"
+              @click="sendEmailCode"
+            >
+              {{ emailSending ? '发送中…' : emailCountdown > 0 ? `${emailCountdown}s` : '发送验证码' }}
+            </view>
+          </view>
+        </view>
+
+        <view v-if="emailError" class="error">{{ emailError }}</view>
+        <view :class="['btn', emailBinding ? 'btn--busy' : '']" @click="confirmEmailBind">
+          {{ emailBinding ? '绑定中…' : '确认绑定' }}
+        </view>
+        <view class="code-sheet__close" @click="closeEmailBind">稍后再说</view>
       </view>
     </view>
   </view>
@@ -582,5 +745,43 @@ function copyRecoveryCode(): void {
 
 .btn--busy {
   opacity: 0.6;
+}
+
+.email-code-row {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  margin-top: 10rpx;
+}
+
+.email-code-row__input {
+  flex: 1;
+  min-width: 0;
+  margin-top: 0;
+  height: 76rpx;
+  padding: 0 18rpx;
+  border-radius: 14rpx;
+  background: #faf4e8;
+}
+
+.email-code-row__btn {
+  flex: none;
+  padding: 18rpx 22rpx;
+  border-radius: 999rpx;
+  background: #f3e3c4;
+  color: #8a621e;
+  font-size: 24rpx;
+  line-height: 1.2;
+}
+
+.email-code-row__btn--off {
+  opacity: 0.5;
+}
+
+.code-sheet__close {
+  margin-top: 22rpx;
+  color: #a08a5f;
+  font-size: 13px;
+  text-align: center;
 }
 </style>

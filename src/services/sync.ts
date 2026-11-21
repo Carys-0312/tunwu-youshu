@@ -9,6 +9,7 @@ import { readAllTables, readMeta, replaceAllTables, writeMeta } from '@/db/repo'
 import { nowStamp } from '@/utils/date';
 import { API_BASE } from './api';
 import { authHeader, clearSession } from './auth';
+import { httpRequest, parseJsonBody, type HttpMethod } from './http';
 
 export interface SyncStatus {
   revision: number;
@@ -35,15 +36,19 @@ async function deviceId(): Promise<string> {
   return id;
 }
 
-/** fetch 的网络错误统一换成人话，页面直接展示 */
+/** 网络错误统一换成人话，页面直接展示 */
 async function request(url: string, init?: RequestInit): Promise<{ status: number; body: string }> {
-  let res: Response;
   try {
-    res = await fetch(url, init);
+    return await httpRequest({
+      url,
+      method: (init?.method as HttpMethod) ?? 'GET',
+      header: init?.headers as Record<string, string>,
+      data: parseJsonBody(init?.body),
+      timeout: 60000,
+    });
   } catch {
-    throw new Error('连不上同步服务，检查电脑和手机是否在同一网络');
+    throw new Error('连不上同步服务，检查手机网络后再试');
   }
-  return { status: res.status, body: await res.text() };
 }
 
 async function readJson(status: number, body: string): Promise<Record<string, any>> {

@@ -6,12 +6,12 @@ import {
   buyShoppingItem,
   consumeItem,
   createItem,
+  deleteItemDeep,
   deleteShoppingItem,
   initDatabase,
   loadDashboard,
   loadInventory,
   loadShopping,
-  resetDatabase,
   restoreShoppingItem,
   undoConsume,
   updateShoppingItem,
@@ -90,6 +90,12 @@ export const useInventoryStore = defineStore('inventory', {
       return id;
     },
 
+    /** 彻底删除一件物品，批次、流水和相关提醒一起清掉 */
+    async deleteItem(itemId: string): Promise<void> {
+      await deleteItemDeep(itemId);
+      await this.refresh();
+    },
+
     /** 用掉若干件，刷新后体重会跟着回落 */
     async consume(itemId: string, amount = 1): Promise<ConsumeResult> {
       const result = await consumeItem(itemId, amount);
@@ -147,9 +153,5 @@ export const useInventoryStore = defineStore('inventory', {
       return result;
     },
 
-    async resetDemoData(): Promise<void> {
-      await resetDatabase();
-      await this.refresh();
-    },
   },
 });

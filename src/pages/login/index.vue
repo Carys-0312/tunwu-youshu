@@ -1,8 +1,28 @@
 <script setup lang="ts">
-import { ref } from 'vue';
+import { onUnmounted, ref } from 'vue';
 import { onLoad, onShow } from '@dcloudio/uni-app';
-import { isLoggedIn, login, register, resetPassword } from '@/services/auth';
-import { runAutoSync } from '@/services/auto-sync';
+import {
+  clearSession,
+  getSession,
+  isLoggedIn,
+  login,
+  register,
+  requestPasswordResetCode,
+  resetPassword,
+  resetPasswordByEmail,
+  type AuthSession,
+} from '@/services/auth';
+import { runAutoSync, setAutoSyncSuspended } from '@/services/auto-sync';
+import {
+  applyLocalDataPlan,
+  planLocalDataForExistingAccount,
+  planLocalDataForNewAccount,
+  type LocalDataPlan,
+} from '@/services/account-data';
+import { isOnboardingPending, markOnboardingPending } from '@/services/onboarding';
+import { markFeatureTourPending } from '@/services/feature-tour';
+import { removeDemoRows } from '@/db/repo';
+import { logInfo, logWarn } from '@/services/logger';
 
 type Mode = 'login' | 'register';
 
@@ -36,6 +56,12 @@ const showRecoveryCode = ref(false);
 const showRecoveryPassword = ref(false);
 const showRecoveryConfirm = ref(false);
 const recoveryField = ref('');
+/** 邮箱验证码 / 找回码 两种找回方式 */
+const recoveryMethod = ref<'email' | 'code'>('email');
+const recoveryEmailCode = ref('');
+const recoverySending = ref(false);
+const recoveryCountdown = ref(0);
+let recoveryTimer: ReturnType<typeof setInterval> | null = null;
 
 onLoad((query) => {
   canGoBack.value = getCurrentPages().length > 1;
@@ -45,10 +71,16 @@ onLoad((query) => {
 onShow(() => {
   const pages = getCurrentPages();
   canGoBack.value = pages.length > 1;
-  // 登录页是启动页：已经登录过的用户直接进管家，不用每次开机都看登录框
+  // 登录页是启动页：已经登录过的用户直接进管家，不用每次开机都看登录框；
+  // 刚注册还没走完「初见管家」的账号，先补上引导页（App 中途被杀掉也会回到这里）
   if (!leaving && pages.length <= 1 && isLoggedIn() && !createdOpen.value && !recoveryOpen.value) {
     leaving = true;
-    uni.switchTab({ url: '/pages/items/index' });
+    const session = getSession();
+    if (session && isOnboardingPending(session.user.id)) {
+      uni.redirectTo({ url: '/pages/onboarding/index' });
+    } else {
+      uni.switchTab({ url: '/pages/items/index' });
+    }
   }
 });
 
@@ -115,10 +147,34 @@ async function submit(): Promise<void> {
   }
 
   busy.value = true;
+  // 认证成功到本机数据归属处理完之前，先暂停后台同步，避免旧账号的数据被推出去
+  setAutoSyncSuspended(true);
   try {
+    let plan: LocalDataPlan = 'keep';
+    if (mode.value === 'register') {
+      // 新账号还不存在，本机任何已有数据都不属于它；先问清楚再注册，避免注册完又取消
+      plan = await planLocalDataForNewAccount(name);
+      if (plan === 'cancel') {
+        error.value = '已取消注册';
+        return;
+      }
+    }
+
     const session = mode.value === 'register'
       ? await register(name, password.value, displayName.value.trim())
       : await login(name, password.value);
+
+    if (mode.value === 'login') {
+      plan = await planLocalDataForExistingAccount(session.user.id, name);
+      if (plan === 'cancel') {
+        clearSession();
+        error.value = '已取消登录';
+        return;
+      }
+    }
+
+    await applyLocalDataPlan(plan, session.user.id);
+    setAutoSyncSuspended(false);
 
     // 接下来会弹出找回码，别再叠一个 toast 挡住它
     const showingRecoveryCode = mode.value === 'register' && Boolean(session.recoveryCode);
@@ -129,11 +185,23 @@ async function submit(): Promise<void> {
       });
     }
 
+    // 登录 / 注册后不再展示演示数据：只删种子 id 的演示行，游客自己加过的真实数据保留
+    try {
+      const removed = await removeDemoRows();
+      if (removed) logInfo('账号', `登录后清掉了 ${removed} 处本机演示数据`);
+    } catch (err) {
+      console.warn('[login] 清理演示数据失败', err);
+    }
+
     // 登录后后台对一次同步：新设备会把服务器数据拉回来，本机有改动则推上去
     void runAutoSync({ checkRemote: true });
 
     // 只有刚注册的新账号先进「初见管家」；老用户登录直接回主页
     if (mode.value === 'register') {
+      // 记下“这次初见还没走完”：即使用户关掉 App，下次打开也会先回引导页
+      markOnboardingPending(session.user.id);
+      // 只有刚注册的账号才自动看功能引导；老账号登录不再弹
+      markFeatureTourPending(session.user.id);
       if (session.recoveryCode) {
         // 找回码只返回这一次，先让用户保存，再去引导页
         createdCode.value = session.recoveryCode;
@@ -146,10 +214,21 @@ async function submit(): Promise<void> {
       }, 500);
       return;
     }
+    // 本机还有没走完的「初见管家」时，登录后先补引导
+    if (isOnboardingPending(session.user.id)) {
+      leaving = true;
+      setTimeout(() => {
+        uni.redirectTo({ url: '/pages/onboarding/index' });
+      }, 500);
+      return;
+    }
     setTimeout(goBack, 500);
   } catch (err) {
-    error.value = err instanceof Error ? err.message : '操作失败，请重试';
+    const message = err instanceof Error ? err.message : '操作失败，请重试';
+    logWarn('账号', `${mode.value === 'register' ? '注册' : '登录'}失败`, message);
+    error.value = message;
   } finally {
+    setAutoSyncSuspended(false);
     busy.value = false;
   }
 }
@@ -171,6 +250,7 @@ function openRecovery(): void {
   if (busy.value) return;
   recoveryUsername.value = username.value.trim();
   recoveryCode.value = '';
+  recoveryEmailCode.value = '';
   recoveryPassword.value = '';
   recoveryConfirm.value = '';
   recoveryError.value = '';
@@ -179,13 +259,63 @@ function openRecovery(): void {
   showRecoveryPassword.value = false;
   showRecoveryConfirm.value = false;
   recoveryField.value = '';
+  recoveryMethod.value = 'email';
+  stopRecoveryTimer();
+  recoveryCountdown.value = 0;
   recoveryOpen.value = true;
 }
 
 function closeRecovery(): void {
-  if (recoveryBusy.value) return;
+  if (recoveryBusy.value || recoverySending.value) return;
   recoveryOpen.value = false;
+  stopRecoveryTimer();
 }
+
+function stopRecoveryTimer(): void {
+  if (recoveryTimer) {
+    clearInterval(recoveryTimer);
+    recoveryTimer = null;
+  }
+}
+
+function switchRecoveryMethod(method: 'email' | 'code'): void {
+  if (recoveryBusy.value) return;
+  recoveryMethod.value = method;
+  recoveryError.value = '';
+}
+
+function startRecoveryCountdown(seconds = 60): void {
+  stopRecoveryTimer();
+  recoveryCountdown.value = seconds;
+  recoveryTimer = setInterval(() => {
+    recoveryCountdown.value -= 1;
+    if (recoveryCountdown.value <= 0) stopRecoveryTimer();
+  }, 1000);
+}
+
+async function sendRecoveryEmailCode(): Promise<void> {
+  if (recoverySending.value || recoveryCountdown.value > 0) return;
+  recoveryError.value = '';
+
+  const name = recoveryUsername.value.trim();
+  if (!name) {
+    recoveryError.value = '请填写用户名';
+    return;
+  }
+
+  recoverySending.value = true;
+  try {
+    await requestPasswordResetCode(name);
+    startRecoveryCountdown(60);
+    uni.showToast({ title: '如果绑定了邮箱，验证码已发送', icon: 'none' });
+  } catch (err) {
+    recoveryError.value = err instanceof Error ? err.message : '发送失败，请重试';
+  } finally {
+    recoverySending.value = false;
+  }
+}
+
+onUnmounted(stopRecoveryTimer);
 
 function focusRecoveryField(name: string): void {
   recoveryField.value = name;
@@ -210,11 +340,47 @@ async function submitRecovery(): Promise<void> {
   recoveryError.value = '';
 
   const name = recoveryUsername.value.trim();
-  const code = normalizeRecoveryCode(recoveryCode.value);
   if (!name) {
     recoveryError.value = '请填写用户名';
     return;
   }
+
+  if (recoveryMethod.value === 'email') {
+    const code = recoveryEmailCode.value.replace(/\D/g, '');
+    if (code.length !== 6) {
+      recoveryError.value = '验证码是 6 位数字';
+      return;
+    }
+    if (!recoveryPassword.value) {
+      recoveryError.value = '请填写新密码';
+      return;
+    }
+    if (recoveryPassword.value.length < 8) {
+      recoveryError.value = '新密码至少 8 位';
+      return;
+    }
+    if (recoveryPassword.value !== recoveryConfirm.value) {
+      recoveryError.value = '两次输入的新密码不一致';
+      return;
+    }
+
+    recoveryBusy.value = true;
+    setAutoSyncSuspended(true);
+    try {
+      const session = await resetPasswordByEmail(name, code, recoveryPassword.value);
+      if (!(await settleRecoverySession(session, name))) return;
+      setAutoSyncSuspended(false);
+      finishRecovery();
+    } catch (err) {
+      recoveryError.value = err instanceof Error ? err.message : '重设失败，请重试';
+    } finally {
+      setAutoSyncSuspended(false);
+      recoveryBusy.value = false;
+    }
+    return;
+  }
+
+  const code = normalizeRecoveryCode(recoveryCode.value);
   if (code.length !== 16) {
     recoveryError.value = '找回码是 16 位字母和数字';
     return;
@@ -233,18 +399,50 @@ async function submitRecovery(): Promise<void> {
   }
 
   recoveryBusy.value = true;
+  setAutoSyncSuspended(true);
   try {
-    await resetPassword(name, code, recoveryPassword.value);
-    recoveryOpen.value = false;
-    leaving = true;
-    uni.showToast({ title: '密码已重设', icon: 'success' });
-    void runAutoSync({ checkRemote: true });
-    setTimeout(goBack, 500);
+    const session = await resetPassword(name, code, recoveryPassword.value);
+    if (!(await settleRecoverySession(session, name))) return;
+    setAutoSyncSuspended(false);
+    finishRecovery();
   } catch (err) {
     recoveryError.value = err instanceof Error ? err.message : '重设失败，请重试';
   } finally {
+    setAutoSyncSuspended(false);
     recoveryBusy.value = false;
   }
+}
+
+/**
+ * 找回密码后会直接拿到登录态，跟登录一样先处理本机数据归属。
+ * 返回 false 表示用户取消了这次登录（会话已清掉）。
+ */
+async function settleRecoverySession(session: AuthSession, name: string): Promise<boolean> {
+  const plan = await planLocalDataForExistingAccount(session.user.id, name);
+  if (plan === 'cancel') {
+    clearSession();
+    recoveryError.value = '已取消登录';
+    return false;
+  }
+
+  await applyLocalDataPlan(plan, session.user.id);
+
+  try {
+    const removed = await removeDemoRows();
+    if (removed) logInfo('账号', `找回密码后清掉了 ${removed} 处本机演示数据`);
+  } catch (err) {
+    console.warn('[login] 清理演示数据失败', err);
+  }
+  return true;
+}
+
+function finishRecovery(): void {
+  recoveryOpen.value = false;
+  stopRecoveryTimer();
+  leaving = true;
+  uni.showToast({ title: '密码已重设', icon: 'success' });
+  void runAutoSync({ checkRemote: true });
+  setTimeout(goBack, 500);
 }
 </script>
 
@@ -453,7 +651,9 @@ async function submitRecovery(): Promise<void> {
         <view class="auth-sheet__head">
           <view class="auth-sheet__heading">
             <text class="auth-sheet__title">找回密码</text>
-            <text class="auth-sheet__sub">用找回码重设，不需要邮箱或短信</text>
+            <text class="auth-sheet__sub">
+              {{ recoveryMethod === 'email' ? '验证码会发到账号绑定的邮箱' : '用注册时保存的找回码重设' }}
+            </text>
           </view>
           <view class="auth-sheet__close" @click="closeRecovery">
             <text>×</text>
@@ -461,6 +661,21 @@ async function submitRecovery(): Promise<void> {
         </view>
 
         <view class="auth-sheet__body">
+          <view class="recovery-tabs">
+            <view
+              :class="['recovery-tab', recoveryMethod === 'email' ? 'recovery-tab--on' : '']"
+              @click="switchRecoveryMethod('email')"
+            >
+              邮箱验证码
+            </view>
+            <view
+              :class="['recovery-tab', recoveryMethod === 'code' ? 'recovery-tab--on' : '']"
+              @click="switchRecoveryMethod('code')"
+            >
+              找回码
+            </view>
+          </view>
+
           <view class="auth-field">
             <view class="auth-field__head">
               <text class="auth-field__label">用户名</text>
@@ -480,7 +695,7 @@ async function submitRecovery(): Promise<void> {
             </view>
           </view>
 
-          <view class="auth-field">
+          <view v-if="recoveryMethod === 'code'" class="auth-field">
             <view class="auth-field__head">
               <text class="auth-field__label">找回码</text>
               <text class="auth-field__hint">16 位，短横线可以不带</text>
@@ -510,6 +725,33 @@ async function submitRecovery(): Promise<void> {
                   :src="showRecoveryCode ? '/static/icons/eye-off.svg' : '/static/icons/eye.svg'"
                   mode="aspectFit"
                 />
+              </view>
+            </view>
+          </view>
+
+          <view v-else class="auth-field">
+            <view class="auth-field__head">
+              <text class="auth-field__label">邮箱验证码</text>
+              <text class="auth-field__hint">6 位数字，10 分钟内有效</text>
+            </view>
+            <view :class="['auth-field__box', recoveryField === 'email-code' ? 'auth-field__box--focus' : '']">
+              <input
+                v-model="recoveryEmailCode"
+                class="auth-input"
+                type="number"
+                placeholder="6 位数字"
+                placeholder-class="auth-input__ph"
+                :maxlength="6"
+                autocomplete="one-time-code"
+                @focus="focusRecoveryField('email-code')"
+                @blur="blurRecoveryField"
+                @input="clearRecoveryError"
+              />
+              <view
+                :class="['auth-code-send', recoveryCountdown > 0 || recoverySending ? 'auth-code-send--off' : '']"
+                @click.stop="sendRecoveryEmailCode"
+              >
+                {{ recoverySending ? '发送中…' : recoveryCountdown > 0 ? `${recoveryCountdown}s` : '发送验证码' }}
               </view>
             </view>
           </view>
@@ -597,7 +839,9 @@ async function submitRecovery(): Promise<void> {
           </view>
 
           <text class="auth-sheet__note">
-            找回码在注册时生成，登录后也可以在「我的 → 个人信息」里重新生成。旧码用过一次就失效。
+            {{ recoveryMethod === 'email'
+              ? '验证码发到账号绑定的邮箱。没绑定邮箱的话，切到「找回码」；两样都没有，联系小囤帮你重置。'
+              : '找回码在注册时生成，登录后也可以在「我的 → 个人信息」里重新生成。旧码用过一次就失效。' }}
           </text>
         </view>
       </view>
@@ -1307,5 +1551,46 @@ async function submitRecovery(): Promise<void> {
     padding-left: 12px;
     padding-right: 12px;
   }
+}
+
+.recovery-tabs {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 4px;
+  padding: 4px;
+  border-radius: 999px;
+  background: #f3e9d6;
+}
+
+.recovery-tab {
+  flex: 1;
+  padding: 7px 0;
+  border-radius: 999px;
+  color: #8b7550;
+  font-size: 12.5px;
+  text-align: center;
+}
+
+.recovery-tab--on {
+  background: #fffdf8;
+  color: #3a2b16;
+  font-weight: 600;
+  box-shadow: 0 2px 8px rgba(58, 43, 22, 0.12);
+}
+
+.auth-code-send {
+  flex: none;
+  margin-right: 10px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: #f3e3c4;
+  color: #8a621e;
+  font-size: 11.5px;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.auth-code-send--off {
+  opacity: 0.5;
 }
 </style>

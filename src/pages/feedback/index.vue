@@ -3,8 +3,10 @@
  * 意见反馈：选类型、写内容、可选留联系方式。
  * 提交只发送这段文字和版本信息，不会带库存、账号密码或照片。
  */
-import { computed, ref } from 'vue';
-import { submitFeedback, type FeedbackCategory } from '@/services/feedback';
+import { computed, onMounted, ref } from 'vue';
+import { fetchMyFeedback, submitFeedback, type FeedbackCategory, type MyFeedbackItem } from '@/services/feedback';
+import { isLoggedIn } from '@/services/auth';
+import { markFeedbackRepliesSeen } from '@/services/feedback-reply';
 
 const CATEGORIES: { id: FeedbackCategory; label: string }[] = [
   { id: 'feature', label: '功能建议' },
@@ -15,12 +17,43 @@ const CATEGORIES: { id: FeedbackCategory; label: string }[] = [
 
 const MAX_CONTENT = 2000;
 const MAX_CONTACT = 120;
+const EMAIL_PATTERN = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 const category = ref<FeedbackCategory>('feature');
 const content = ref('');
 const contact = ref('');
 const submitting = ref(false);
 const appVersion = __APP_VERSION__;
+
+const loggedIn = isLoggedIn();
+const myFeedback = ref<MyFeedbackItem[]>([]);
+
+const STATUS_LABELS: Record<string, string> = {
+  new: '待处理',
+  processing: '处理中',
+  resolved: '已解决',
+  closed: '已关闭',
+};
+
+function categoryLabel(value: FeedbackCategory): string {
+  return CATEGORIES.find((item) => item.id === value)?.label || '反馈';
+}
+
+function statusLabel(value: string): string {
+  return STATUS_LABELS[value] || '待处理';
+}
+
+async function loadMine(): Promise<void> {
+  if (!loggedIn) return;
+  try {
+    myFeedback.value = await fetchMyFeedback();
+    markFeedbackRepliesSeen(myFeedback.value);
+  } catch {
+    // 回信加载失败不影响提交反馈
+  }
+}
+
+onMounted(loadMine);
 
 const platform = (() => {
   try {
@@ -40,13 +73,18 @@ async function submit(): Promise<void> {
     uni.showToast({ title: '先写两句再提交', icon: 'none' });
     return;
   }
+  const email = contact.value.trim();
+  if (email && !EMAIL_PATTERN.test(email)) {
+    uni.showToast({ title: '邮箱格式不太对，检查一下', icon: 'none' });
+    return;
+  }
 
   submitting.value = true;
   try {
     await submitFeedback({
       category: category.value,
       content: content.value.trim(),
-      contact: contact.value.trim() || undefined,
+      contact: email || undefined,
       appVersion,
       platform,
     });
@@ -102,7 +140,7 @@ async function submit(): Promise<void> {
     </view>
 
     <view class="section-title">
-      <text>联系方式</text>
+      <text>邮箱</text>
       <text class="muted">选填</text>
     </view>
     <view class="card">
@@ -110,10 +148,34 @@ async function submit(): Promise<void> {
         v-model="contact"
         class="contact"
         :maxlength="MAX_CONTACT"
-        placeholder="邮箱 / 微信 / 手机号"
+        placeholder="name@example.com"
         placeholder-class="ph"
       />
-      <view class="contact__hint">不填也能提交；只有需要进一步确认时才会联系你。</view>
+      <view class="contact__hint">不填也能提交；填了邮箱的话，小囤的回信会同时发到邮箱。</view>
+    </view>
+
+    <template v-if="myFeedback.length">
+      <view class="section-title">
+        <text>我的反馈与回信</text>
+        <text class="muted">{{ myFeedback.length }} 条</text>
+      </view>
+      <view class="card mine">
+        <view v-for="item in myFeedback" :key="item.id" class="mine__item">
+          <view class="mine__head">
+            <text class="mine__cat">{{ categoryLabel(item.category) }}</text>
+            <text :class="['mine__status', `mine__status--${item.status}`]">{{ statusLabel(item.status) }}</text>
+            <text class="mine__time">{{ item.createdAt }}</text>
+          </view>
+          <view class="mine__content">{{ item.content }}</view>
+          <view v-if="item.reply" class="mine__reply">
+            <view class="mine__reply-title">小囤的回复</view>
+            <view class="mine__reply-text">{{ item.reply }}</view>
+          </view>
+        </view>
+      </view>
+    </template>
+    <view v-else-if="!loggedIn" class="mine__guest">
+      登录后提交的反馈，可以在这里收到回信。
     </view>
 
     <view class="save-bar">
@@ -194,6 +256,97 @@ async function submit(): Promise<void> {
   font-size: 21rpx;
   line-height: 1.6;
   color: #9a8055;
+}
+
+.mine {
+  padding: 0 24rpx;
+}
+
+.mine__item {
+  padding: 26rpx 0;
+  border-bottom: 1rpx solid #f0e4cc;
+}
+
+.mine__item:last-child {
+  border-bottom: 0;
+}
+
+.mine__head {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.mine__cat {
+  font-size: 24rpx;
+  color: #9a6514;
+  font-weight: 600;
+}
+
+.mine__status {
+  padding: 2rpx 14rpx;
+  border-radius: 999rpx;
+  background: #f6ecd8;
+  color: #826b47;
+  font-size: 20rpx;
+}
+
+.mine__status--processing {
+  background: #fdf0d2;
+  color: #9a6514;
+}
+
+.mine__status--resolved {
+  background: #e8f2e6;
+  color: #2f6f4f;
+}
+
+.mine__status--closed {
+  background: #efe9df;
+  color: #7a6a52;
+}
+
+.mine__time {
+  margin-left: auto;
+  font-size: 20rpx;
+  color: #a08a5f;
+}
+
+.mine__content {
+  margin-top: 12rpx;
+  font-size: 26rpx;
+  line-height: 1.7;
+  color: #3a2b16;
+}
+
+.mine__reply {
+  margin-top: 16rpx;
+  padding: 18rpx 20rpx;
+  border-radius: 16rpx;
+  background: #fdf3dc;
+  border-left: 6rpx solid #f2c96a;
+}
+
+.mine__reply-title {
+  font-size: 21rpx;
+  color: #9a6514;
+  font-weight: 600;
+}
+
+.mine__reply-text {
+  margin-top: 8rpx;
+  font-size: 26rpx;
+  line-height: 1.7;
+  color: #5b4526;
+  white-space: pre-wrap;
+}
+
+.mine__guest {
+  margin: 28rpx 8rpx 0;
+  font-size: 22rpx;
+  line-height: 1.6;
+  color: #a08a5f;
+  text-align: center;
 }
 
 .save-bar {

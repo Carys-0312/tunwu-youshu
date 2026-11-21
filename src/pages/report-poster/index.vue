@@ -4,7 +4,8 @@
  *
  * 月报版：标题、月份、统计范围、导出时间、下月临期、下月补货、下月建议。
  * 年报版：全年总览、逐月节奏、最常用、品类分布。
- * 全部在本机用 canvas 画，不上传；App 存相册，H5 直接下载。
+ * 全部在本机用 canvas 画，不上传；App 直接存相册；H5 先下载，
+ * 手机浏览器再弹出大图，长按即可存进相册（网页没有写入系统相册的权限）。
  *
  * 画布按 750 宽的稿子画，月报 750 × 1000，年报 750 × 1500；
  * 导出时 destWidth/destHeight 放大一倍（约 3MP / 4.5MP，JPEG）。
@@ -23,7 +24,9 @@ import { buildYearReport, type YearReport } from '@/services/yearly-report';
 
 type PosterKind = 'month' | 'year';
 
-type TemplateId = 'warm' | 'minimal' | 'night';
+type TemplateId = 'journal' | 'fridge' | 'polaroid';
+
+type PaperKind = 'lined' | 'fridge' | 'cork';
 
 interface PosterTheme {
   id: TemplateId;
@@ -40,7 +43,17 @@ interface PosterTheme {
   chipBg: string;
   chipText: string;
   bar: string;
-  style: 'filled' | 'outline' | 'dark';
+  /** 纸张质感：横线手账 / 冰箱门 / 软木照片墙 */
+  paper: PaperKind;
+  /** 和纸胶带颜色 */
+  tape: string;
+  /** 两张便签纸的颜色 */
+  noteA: string;
+  noteB: string;
+  /** 冰箱贴 / 圆点装饰色 */
+  magnet: string;
+  magnet2: string;
+  shadow: string;
 }
 
 interface PosterAdvice {
@@ -58,6 +71,10 @@ interface PosterData {
   restockItems: number;
   advices: PosterAdvice[];
   historical: boolean;
+  /** 本月记了几天、用掉多少件、最常翻牌的东西，写在图里更像自己的日记 */
+  activeDays: number;
+  consumedUnits: number;
+  topName: string;
 }
 
 interface YearPosterData {
@@ -87,60 +104,78 @@ const EXPORT_WIDTH = 1500;
 const CATEGORY_COLORS = ['#d9a334', '#a9b38b', '#c98f5a', '#7f9a94', '#b8a582'];
 
 const THEMES: Record<TemplateId, PosterTheme> = {
-  warm: {
-    id: 'warm',
-    name: '暖阳',
-    desc: '奶油底 · 日常',
-    swatch: 'linear-gradient(135deg, #fff9eb 0%, #f2c96a 100%)',
-    bg1: '#fff9eb',
-    bg2: '#f5e8cd',
-    card: '#fffdf7',
-    text: '#3a2b16',
-    sub: '#7a633f',
-    accent: '#9a6514',
-    line: '#eadcbe',
-    chipBg: '#fdf2dc',
-    chipText: '#9a6514',
-    bar: '#e8c987',
-    style: 'filled',
+  journal: {
+    id: 'journal',
+    name: '手账',
+    desc: '横线纸 · 随手记',
+    swatch: 'linear-gradient(135deg, #fffaf0 0%, #f6e3ba 55%, #d98a5f 100%)',
+    bg1: '#fffaf0',
+    bg2: '#f8edda',
+    card: '#fffdf6',
+    text: '#463322',
+    sub: '#8a7454',
+    accent: '#b3641f',
+    line: '#e7d8bc',
+    chipBg: '#fbeec7',
+    chipText: '#a05a1c',
+    bar: '#e6c07a',
+    paper: 'lined',
+    tape: 'rgba(242, 201, 106, 0.62)',
+    noteA: '#fdf0b8',
+    noteB: '#f9dcc8',
+    magnet: '#d96c5f',
+    magnet2: '#7fa9a0',
+    shadow: 'rgba(120, 88, 40, 0.12)',
   },
-  minimal: {
-    id: 'minimal',
-    name: '清简',
-    desc: '白绿 · 干净',
-    swatch: 'linear-gradient(135deg, #ffffff 0%, #cfe0d5 100%)',
-    bg1: '#f7faf7',
-    bg2: '#eaf2ec',
+  fridge: {
+    id: 'fridge',
+    name: '冰箱贴',
+    desc: '白瓷 · 小纸条',
+    swatch: 'linear-gradient(135deg, #f7faf8 0%, #cfe0d9 55%, #ffd9cf 100%)',
+    bg1: '#f9fcfa',
+    bg2: '#e7efeb',
     card: '#ffffff',
-    text: '#1f2a24',
-    sub: '#68786d',
-    accent: '#2f6b4f',
-    line: '#dce7e0',
-    chipBg: '#edf5f0',
-    chipText: '#2f6b4f',
-    bar: '#a9c8b6',
-    style: 'outline',
+    text: '#2f3b36',
+    sub: '#6d7f77',
+    accent: '#4f7a6a',
+    line: '#d8e4df',
+    chipBg: '#e9f2ee',
+    chipText: '#3f6a5a',
+    bar: '#a9c8bb',
+    paper: 'fridge',
+    tape: 'rgba(255, 255, 255, 0.72)',
+    noteA: '#fff3b0',
+    noteB: '#ffd9cf',
+    magnet: '#d96c5f',
+    magnet2: '#5f8fc7',
+    shadow: 'rgba(60, 80, 70, 0.12)',
   },
-  night: {
-    id: 'night',
-    name: '夜巡',
-    desc: '深色 · 夜里看',
-    swatch: 'linear-gradient(135deg, #1c1710 0%, #f2c96a 100%)',
-    bg1: '#1c1710',
-    bg2: '#2a2115',
-    card: '#2b2418',
-    text: '#fdf6e6',
-    sub: '#c9b692',
-    accent: '#f2c96a',
-    line: '#4a3c25',
-    chipBg: '#3a2f1d',
-    chipText: '#f2c96a',
-    bar: '#5a4726',
-    style: 'dark',
+  polaroid: {
+    id: 'polaroid',
+    name: '拍立得',
+    desc: '相纸 · 随手拍',
+    swatch: 'linear-gradient(135deg, #f6efe3 0%, #e7d3b8 55%, #b8c9c2 100%)',
+    bg1: '#f7f0e4',
+    bg2: '#eaddc7',
+    card: '#fffdf8',
+    text: '#4a3a2c',
+    sub: '#8b7862',
+    accent: '#a35a4a',
+    line: '#ddd0bb',
+    chipBg: '#f4e7d8',
+    chipText: '#a35a4a',
+    bar: '#c9a98b',
+    paper: 'cork',
+    tape: 'rgba(255, 253, 247, 0.82)',
+    noteA: '#fdf6e4',
+    noteB: '#f7e3d8',
+    magnet: '#c9785f',
+    magnet2: '#93a99b',
+    shadow: 'rgba(120, 96, 60, 0.14)',
   },
 };
 
-const TEMPLATES: PosterTheme[] = [THEMES.warm, THEMES.minimal, THEMES.night];
+const TEMPLATES: PosterTheme[] = [THEMES.journal, THEMES.fridge, THEMES.polaroid];
 
 const KIND_LABEL: Record<AdviceKind, string> = {
   act: '临期',
@@ -157,11 +192,15 @@ const monthReport = ref<MonthReport | null>(null);
 const yearReport = ref<YearReport | null>(null);
 const loading = ref(true);
 const error = ref('');
-const templateId = ref<TemplateId>('warm');
+const templateId = ref<TemplateId>('journal');
 const previewWidth = ref(343);
 /** 画布生成出来的图片：预览和保存都用这一份，所见即所得 */
 const previewUrl = ref('');
+/** 当前预览图是哪个模板画出来的：点保存时可以判断要不要先重画 */
+let previewTemplate: TemplateId | null = null;
 const saving = ref(false);
+/** H5：保存后弹出的大图（手机浏览器里长按它存相册） */
+const h5PreviewUrl = ref('');
 /** 导出时间在进页面时定住，切换模板重画不会变 */
 const exportedAt = ref(formatExportTime(new Date()));
 /** 画布按顺序重画，快速切模板时不会把上一张的指令混进来 */
@@ -183,6 +222,9 @@ const monthPosterData = computed<PosterData | null>(() => {
     restockItems: current.nextMonth.restockItems,
     advices: source.slice(0, 3).map((advice) => ({ kind: advice.kind, title: advice.title })),
     historical: !current.isCurrent,
+    activeDays: current.activeDays,
+    consumedUnits: current.consumedUnits,
+    topName: current.top[0]?.item.name ?? '',
   };
 });
 
@@ -284,7 +326,8 @@ function scheduleDraw(): Promise<void> {
 }
 
 async function drawPoster(): Promise<void> {
-  const theme = THEMES[templateId.value];
+  const themeId = templateId.value;
+  const theme = THEMES[themeId];
   const height = designHeight.value;
   if (kind.value === 'year') {
     const data = yearPosterData.value;
@@ -295,6 +338,7 @@ async function drawPoster(): Promise<void> {
     drawYearTemplate(ctx as never, data, theme);
     await commitDraw(ctx);
     previewUrl.value = await capture(EXPORT_WIDTH, height * 2);
+    previewTemplate = themeId;
     return;
   }
 
@@ -306,6 +350,7 @@ async function drawPoster(): Promise<void> {
   drawTemplate(ctx as never, data, theme);
   await commitDraw(ctx);
   previewUrl.value = await capture(EXPORT_WIDTH, height * 2);
+  previewTemplate = themeId;
 }
 
 /** 等 canvas 画完：个别端 draw 回调不触发，兜底放行 */
@@ -356,6 +401,12 @@ function selectTemplate(id: TemplateId): void {
 
 function savePoster(): void {
   if (saving.value) return;
+  // 当前模板的图已经画好了就直接在这一下点击里保存：
+  // 手机浏览器会拦截不在用户手势里触发的下载，再 await 一次可能什么都存不下来。
+  if (previewUrl.value && previewTemplate === templateId.value) {
+    void finishSave(previewUrl.value).catch(handleSaveError);
+    return;
+  }
   saving.value = true;
   uni.showLoading({ title: '生成中…', mask: true });
   void (async () => {
@@ -366,35 +417,65 @@ function savePoster(): void {
         previewUrl.value || (await capture(EXPORT_WIDTH, designHeight.value * 2));
 
       uni.hideLoading();
-      // #ifdef H5
-      saveOnH5(filePath);
-      // #endif
-      // #ifndef H5
-      await saveOnApp(filePath);
-      // #endif
+      await finishSave(filePath);
     } catch (err) {
-      console.error('[report-poster] 导出失败', err);
-      uni.hideLoading();
-      uni.showToast({ title: '图片生成失败，再试一次', icon: 'none' });
+      handleSaveError(err);
     } finally {
       saving.value = false;
     }
   })();
 }
 
+function handleSaveError(err: unknown): void {
+  console.error('[report-poster] 导出失败', err);
+  uni.hideLoading();
+  uni.showToast({ title: '图片生成失败，再试一次', icon: 'none' });
+}
+
+async function finishSave(filePath: string): Promise<void> {
+  // #ifdef H5
+  saveOnH5(filePath);
+  // #endif
+  // #ifndef H5
+  await saveOnApp(filePath);
+  // #endif
+}
+
 // #ifdef H5
 function saveOnH5(url: string): void {
-  const link = document.createElement('a');
-  link.href = url;
-  link.download =
+  const fileName =
     kind.value === 'year' ? `囤物年报-${year.value}.jpg` : `囤物月报-${month.value}.jpg`;
+  // uni 在 H5 返回的是 data URL；转成 Blob 再下载，手机浏览器更不容易静默拦掉
+  const objectUrl = dataUrlToObjectUrl(url);
+  const link = document.createElement('a');
+  link.href = objectUrl || url;
+  link.download = fileName;
+  link.rel = 'noopener';
   document.body.appendChild(link);
   link.click();
   setTimeout(() => {
     document.body.removeChild(link);
-    if (url.startsWith('blob:')) URL.revokeObjectURL(url);
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
   }, 3000);
-  uni.showToast({ title: '图片已保存', icon: 'success' });
+
+  // 网页没有写系统相册的权限：手机上加弹一张大图，长按就能存进相册
+  const touch = 'ontouchstart' in window || (navigator.maxTouchPoints ?? 0) > 0;
+  if (touch) h5PreviewUrl.value = url;
+  uni.showToast({ title: '图片已生成', icon: 'success' });
+}
+
+function dataUrlToObjectUrl(dataUrl: string): string {
+  try {
+    const comma = dataUrl.indexOf(',');
+    if (comma < 0) return '';
+    const mime = /data:([^;]+)/.exec(dataUrl.slice(0, comma))?.[1] || 'image/jpeg';
+    const binary = atob(dataUrl.slice(comma + 1));
+    const bytes = new Uint8Array(binary.length);
+    for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+    return URL.createObjectURL(new Blob([bytes], { type: mime }));
+  } catch {
+    return '';
+  }
 }
 // #endif
 
@@ -423,11 +504,10 @@ function saveOnApp(filePath: string): Promise<void> {
 /* ---------------- 画布：所有坐标按 750 × 1000 设计稿 ---------------- */
 
 function drawTemplate(ctx: UniNamespace.CanvasContext, data: PosterData, theme: PosterTheme): void {
-  drawBackground(ctx, theme, MONTH_HEIGHT);
-  drawHeader(ctx, data, theme);
-  drawStats(ctx, data, theme);
-  drawAdvices(ctx, data, theme);
-  drawFooter(ctx, theme, MONTH_HEIGHT);
+  drawPaper(ctx, theme, MONTH_HEIGHT);
+  if (theme.id === 'journal') drawJournalMonth(ctx, data, theme);
+  else if (theme.id === 'fridge') drawFridgeMonth(ctx, data, theme);
+  else drawPolaroidMonth(ctx, data, theme);
 }
 
 function drawYearTemplate(
@@ -435,29 +515,18 @@ function drawYearTemplate(
   data: YearPosterData,
   theme: PosterTheme,
 ): void {
-  drawBackground(ctx, theme, YEAR_HEIGHT);
-  drawHeader(
-    ctx,
-    {
-      title: data.title,
-      monthLabel: data.yearLabel,
-      range: data.range,
-      exportedAt: data.exportedAt,
-    },
-    theme,
-  );
+  drawPaper(ctx, theme, YEAR_HEIGHT);
+  drawYearHeader(ctx, data, theme);
   drawYearStats(ctx, data, theme);
   drawYearMonths(ctx, data, theme);
   drawYearTop(ctx, data, theme);
   drawYearCategories(ctx, data, theme);
-  drawFooter(ctx, theme, YEAR_HEIGHT);
+  drawThemedFooter(ctx, theme, YEAR_HEIGHT, true);
 }
 
-function drawBackground(
-  ctx: UniNamespace.CanvasContext,
-  theme: PosterTheme,
-  height: number,
-): void {
+/* ---------------- 纸张：横线手账 / 冰箱门 / 软木照片墙 ---------------- */
+
+function drawPaper(ctx: UniNamespace.CanvasContext, theme: PosterTheme, height: number): void {
   try {
     const gradient = ctx.createLinearGradient(0, 0, 0, height);
     gradient.addColorStop(0, theme.bg1);
@@ -468,204 +537,877 @@ function drawBackground(
   }
   ctx.fillRect(0, 0, DESIGN_WIDTH, height);
 
-  if (theme.id === 'minimal') {
-    // 清简：左边一条竖线就够了，不加圆
-    ctx.setFillStyle(theme.accent);
-    ctx.fillRect(40, 118, 5, 70);
-    return;
+  if (theme.paper === 'lined') drawRuledPaper(ctx, theme, height);
+  else if (theme.paper === 'fridge') drawFridgeDoor(ctx, theme, height);
+  else drawCorkBoard(ctx, theme, height);
+}
+
+function drawRuledPaper(ctx: UniNamespace.CanvasContext, theme: PosterTheme, height: number): void {
+  ctx.setStrokeStyle('rgba(154, 101, 20, 0.10)');
+  ctx.setLineWidth(1);
+  for (let y = 140; y < height; y += 56) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(DESIGN_WIDTH, y);
+    ctx.stroke();
   }
 
-  ctx.setFillStyle(theme.style === 'dark' ? 'rgba(242, 201, 106, 0.08)' : 'rgba(242, 201, 106, 0.20)');
+  // 左侧红边和装订孔
+  ctx.setStrokeStyle('rgba(185, 86, 63, 0.16)');
   ctx.beginPath();
-  ctx.arc(650, 56, 190, 0, Math.PI * 2);
-  ctx.fill();
+  ctx.moveTo(96, 0);
+  ctx.lineTo(96, height);
+  ctx.stroke();
 
-  ctx.setFillStyle(theme.style === 'dark' ? 'rgba(154, 101, 20, 0.18)' : 'rgba(154, 101, 20, 0.06)');
-  ctx.beginPath();
-  ctx.arc(30, height - 34, 170, 0, Math.PI * 2);
-  ctx.fill();
+  [170, 500, 830].forEach((y) => {
+    if (y > height - 40) return;
+    ctx.setFillStyle('#ffffff');
+    ctx.beginPath();
+    ctx.arc(38, y, 14, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.setStrokeStyle('rgba(120, 95, 60, 0.16)');
+    ctx.setLineWidth(1);
+    ctx.beginPath();
+    ctx.arc(38, y, 14, 0, Math.PI * 2);
+    ctx.stroke();
+  });
+
+  drawTape(ctx, 612, 44, 200, 48, -0.16, theme.tape);
 }
 
-interface PosterHead {
-  title: string;
-  monthLabel: string;
-  range: string;
-  exportedAt: string;
+function drawFridgeDoor(ctx: UniNamespace.CanvasContext, theme: PosterTheme, height: number): void {
+  // 瓷面反光
+  ctx.setFillStyle('rgba(255, 255, 255, 0.42)');
+  for (let x = -40; x < DESIGN_WIDTH; x += 166) {
+    ctx.fillRect(x, 0, 46, height);
+  }
+
+  // 门边
+  strokeRoundRect(ctx, 16.5, 16.5, DESIGN_WIDTH - 33, height - 33, 44, 'rgba(47, 59, 54, 0.10)');
+
+  // 几点反光
+  const dots: number[][] = [
+    [92, 250],
+    [648, 320],
+    [150, 760],
+    [590, 980],
+    [360, 1120],
+  ];
+  ctx.setFillStyle('rgba(255, 255, 255, 0.7)');
+  dots.forEach(([x, y]) => {
+    if (y > height - 30) return;
+    ctx.beginPath();
+    ctx.arc(x, y, 3, 0, Math.PI * 2);
+    ctx.fill();
+  });
+
+  drawMagnet(ctx, 622, 92, 26, theme.magnet);
+  drawMagnet(ctx, 682, 124, 17, theme.magnet2);
 }
 
-function drawHeader(ctx: UniNamespace.CanvasContext, data: PosterHead, theme: PosterTheme): void {
+function drawCorkBoard(ctx: UniNamespace.CanvasContext, theme: PosterTheme, height: number): void {
+  // 软木颗粒：固定步长铺，每次导出都一样
+  for (let i = 0; i < 320; i += 1) {
+    const x = (i * 137.508) % DESIGN_WIDTH;
+    const y = (i * 89.13) % height;
+    const r = 0.8 + (i % 3) * 0.7;
+    ctx.setFillStyle(i % 6 === 0 ? 'rgba(120, 90, 50, 0.055)' : 'rgba(255, 255, 255, 0.28)');
+    ctx.beginPath();
+    ctx.arc(x, y, r, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  drawTape(ctx, 98, 34, 150, 36, -0.22, theme.tape);
+  drawTape(ctx, 650, 54, 160, 38, 0.18, theme.tape);
+}
+
+/* ---------------- 月报：手账 ---------------- */
+
+function drawJournalMonth(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  drawJournalHeader(ctx, data, theme);
+  drawMonthLife(ctx, data, theme, 112, 268);
+
+  drawNote(ctx, 52, 368, 312, 196, -0.032, theme.noteA, theme.tape, null, () => {
+    paintStatNote(
+      ctx,
+      theme,
+      '下个月要到期',
+      data.expiringItems,
+      '种',
+      data.historical ? '历史月份没有当月快照' : `一共 ${data.expiringUnits} 件`,
+    );
+  });
+  drawNote(ctx, 392, 390, 306, 196, 0.028, theme.noteB, theme.tape, null, () => {
+    paintStatNote(
+      ctx,
+      theme,
+      '该补货的',
+      data.restockItems,
+      '样',
+      data.historical ? '历史月份没有当月快照' : '按用掉的速度估的',
+    );
+  });
+
+  drawChecklistTitle(ctx, '下个月想做这几件事', 64, 636, theme);
+  drawAdviceRows(ctx, data, theme, 690, 68, 64, 620);
+
+  drawSun(ctx, 642, 148, 24, 'rgba(179, 100, 31, 0.50)');
+  drawStar(ctx, 604, 320, 9, 'rgba(179, 100, 31, 0.32)');
+  drawStar(ctx, 108, 236, 7, 'rgba(179, 100, 31, 0.28)');
+  drawCoffeeRing(ctx, 664, 604, 28);
+  drawThemedFooter(ctx, theme, MONTH_HEIGHT, false);
+}
+
+function drawJournalHeader(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  drawBrand(ctx, theme, 118, 34);
+
+  const num = monthNumber(data.monthLabel);
+  setFont(ctx, 80, true);
   ctx.setTextAlign('left');
   ctx.setTextBaseline('top');
-
-  // 品牌
-  ctx.setFillStyle(theme.accent);
-  ctx.beginPath();
-  ctx.arc(62, 64, 5, 0, Math.PI * 2);
-  ctx.fill();
-  setFont(ctx, 20);
-  ctx.setFillStyle(theme.sub);
-  ctx.fillText('囤物有数', 78, 54);
-
-  // 标题
-  setFont(ctx, 50, true);
   ctx.setFillStyle(theme.text);
-  ctx.fillText(data.title, 56, 112);
-
-  // 月份
-  setFont(ctx, 26);
+  ctx.fillText(num, 112, 66);
+  const numWidth = measure(ctx, num, 80);
+  setFont(ctx, 32, true);
   ctx.setFillStyle(theme.accent);
-  ctx.fillText(data.monthLabel, 56, 178);
+  ctx.fillText('月', 112 + numWidth + 10, 104);
 
-  // 统计范围
-  setFont(ctx, 19);
+  setFont(ctx, 34, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText('囤物小记', 112, 166);
+  drawWavyUnderline(ctx, 112, 210, measure(ctx, '囤物小记', 34) + 28, theme.accent);
+
+  const time = data.exportedAt.split(' ')[1] ?? '';
+  ctx.save();
+  ctx.translate(586, 92);
+  ctx.rotate(-0.06);
+  setFont(ctx, 16);
   ctx.setFillStyle(theme.sub);
-  ctx.fillText(`统计范围：${data.range}`, 56, 228);
+  ctx.fillText(`${time} 整理`, 0, 0);
+  ctx.restore();
+}
 
-  // 导出时间
-  setFont(ctx, 17);
+/* ---------------- 月报：冰箱贴 ---------------- */
+
+function drawFridgeMonth(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  drawFridgeHeader(ctx, data, theme);
+
+  drawNote(ctx, 48, 340, 310, 204, -0.03, theme.noteA, theme.tape, theme.magnet, () => {
+    paintStatNote(
+      ctx,
+      theme,
+      '先吃这些',
+      data.expiringItems,
+      '种',
+      data.historical ? '历史月份没有当月快照' : `下个月到期 · 共 ${data.expiringUnits} 件`,
+    );
+  });
+  drawNote(ctx, 392, 358, 310, 204, 0.025, theme.noteB, theme.tape, theme.magnet2, () => {
+    paintStatNote(
+      ctx,
+      theme,
+      '该补了',
+      data.restockItems,
+      '样',
+      data.historical ? '历史月份没有当月快照' : '按用掉的速度估的',
+    );
+  });
+
+  drawFridgeAdvices(ctx, data, theme);
+
+  drawMilk(ctx, 648, 264, 0.9, '#e6a86a');
+  drawStar(ctx, 706, 300, 8, 'rgba(217, 108, 95, 0.40)');
+  drawThemedFooter(ctx, theme, MONTH_HEIGHT, false);
+}
+
+function drawFridgeHeader(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  ctx.save();
+  ctx.translate(395, 122);
+  ctx.rotate(-0.018);
+  ctx.translate(-355, -88);
+
+  fillRoundRect(ctx, 8, 10, 710, 176, 18, theme.shadow);
+  fillRoundRect(ctx, 0, 0, 710, 176, 18, '#ffffff');
+  drawMagnet(ctx, 40, 40, 17, theme.magnet);
+
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  setFont(ctx, 18);
   ctx.setFillStyle(theme.sub);
-  ctx.fillText(`导出时间：${data.exportedAt}`, 56, 260);
+  ctx.fillText('冰箱门口 · 小囤', 70, 28);
+  setFont(ctx, 44, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(`${monthNumber(data.monthLabel)} 月的冰箱`, 34, 56);
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText(data.range, 34, 116);
+  setFont(ctx, 20, true);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(`记了 ${data.activeDays} 天 · 用掉 ${data.consumedUnits} 件`, 34, 144);
+  ctx.restore();
+}
 
-  ctx.setStrokeStyle(theme.line);
+function drawFridgeAdvices(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  ctx.save();
+  ctx.translate(375, 730);
+  ctx.rotate(-0.012);
+  ctx.translate(-331, -160);
+
+  fillRoundRect(ctx, 8, 10, 662, 320, 16, theme.shadow);
+  fillRoundRect(ctx, 0, 0, 662, 320, 16, '#ffffff');
+
+  ctx.setStrokeStyle('rgba(79, 122, 106, 0.14)');
   ctx.setLineWidth(1);
-  ctx.beginPath();
-  ctx.moveTo(56, 300);
-  ctx.lineTo(694, 300);
-  ctx.stroke();
+  for (let y = 78; y < 320; y += 52) {
+    ctx.beginPath();
+    ctx.moveTo(24, y);
+    ctx.lineTo(638, y);
+    ctx.stroke();
+  }
+
+  drawMagnet(ctx, 331, 0, 17, theme.magnet2);
+  drawChecklistTitle(ctx, '下次逛超市记得', 30, 26, theme);
+  drawAdviceRows(ctx, data, theme, 108, 62, 30, 570);
+  ctx.restore();
 }
 
-function drawStats(ctx: UniNamespace.CanvasContext, data: PosterData, theme: PosterTheme): void {
-  const y = 332;
-  drawStatCard(
+/* ---------------- 月报：拍立得 ---------------- */
+
+function drawPolaroidMonth(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  drawPolaroidHeader(ctx, data, theme);
+
+  drawPolaroidFrame(
     ctx,
-    56,
-    y,
-    '下月临期',
-    data.expiringItems,
-    '种',
-    data.historical ? '历史月份无快照' : `共 ${data.expiringUnits} 件`,
+    46,
+    200,
+    320,
+    400,
+    -0.055,
     theme,
+    (px, py, w, h) => {
+      drawPolaroidShelf(ctx, px, py, w, h);
+    },
+    () => {
+      paintPolaroidCaption(
+        ctx,
+        theme,
+        400,
+        String(data.expiringItems),
+        '种东西',
+        data.historical ? '历史月份没有快照' : `下个月到期 · 共 ${data.expiringUnits} 件`,
+      );
+    },
   );
-  drawStatCard(
+
+  drawPolaroidFrame(
     ctx,
-    394,
-    y,
-    '下月补货',
-    data.restockItems,
-    '种',
-    data.historical ? '历史月份无快照' : '按使用频率估算',
+    410,
+    238,
+    300,
+    380,
+    0.045,
     theme,
+    (px, py, w, h) => {
+      drawPolaroidBag(ctx, px, py, w, h);
+    },
+    () => {
+      paintPolaroidCaption(
+        ctx,
+        theme,
+        380,
+        String(data.restockItems),
+        '样该补货',
+        data.historical ? '历史月份没有快照' : '按用掉的速度估的',
+      );
+    },
   );
+
+  drawPolaroidAdvices(ctx, data, theme);
+  drawStar(ctx, 604, 330, 10, 'rgba(163, 90, 74, 0.35)');
+  drawHeart(ctx, 88, 640, 10, 'rgba(163, 90, 74, 0.28)');
+  drawThemedFooter(ctx, theme, MONTH_HEIGHT, false);
 }
 
-function drawStatCard(
+function drawPolaroidHeader(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  drawBrand(ctx, theme, 56, 34);
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  setFont(ctx, 44, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(`${monthNumber(data.monthLabel)} 月的拍立得`, 56, 66);
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText(data.range, 56, 126);
+  setFont(ctx, 20, true);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(`记了 ${data.activeDays} 天 · 用掉 ${data.consumedUnits} 件`, 56, 156);
+  drawCamera(ctx, 596, 44, 0.04);
+}
+
+function drawPolaroidFrame(
   ctx: UniNamespace.CanvasContext,
   x: number,
   y: number,
+  width: number,
+  height: number,
+  angle: number,
+  theme: PosterTheme,
+  paintPhoto: (px: number, py: number, pw: number, ph: number) => void,
+  paintCaption: () => void,
+): void {
+  ctx.save();
+  ctx.translate(x + width / 2, y + height / 2);
+  ctx.rotate(angle);
+  ctx.translate(-width / 2, -height / 2);
+
+  fillRoundRect(ctx, 9, 12, width, height, 6, theme.shadow);
+  fillRoundRect(ctx, 0, 0, width, height, 6, '#fffdf8');
+  drawTape(ctx, width / 2, 2, 108, 27, -0.02, theme.tape);
+
+  paintPhoto(18, 18, width - 36, height - 112);
+  paintCaption();
+  ctx.restore();
+}
+
+function paintPolaroidCaption(
+  ctx: UniNamespace.CanvasContext,
+  theme: PosterTheme,
+  height: number,
+  value: string,
+  unit: string,
+  sub: string,
+): void {
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  setFont(ctx, 62, true);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(value, 26, height - 90);
+  const valueWidth = measure(ctx, value, 62);
+  setFont(ctx, 22, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(unit, 26 + valueWidth + 12, height - 66);
+  setFont(ctx, 17);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText(sub, 26, height - 32);
+}
+
+function drawPolaroidShelf(
+  ctx: UniNamespace.CanvasContext,
+  px: number,
+  py: number,
+  pw: number,
+  ph: number,
+): void {
+  fillRoundRect(ctx, px, py, pw, ph, 2, '#f7e8c9');
+  ctx.setFillStyle('#eed9b0');
+  ctx.fillRect(px, py + ph - 40, pw, 40);
+  drawSun(ctx, px + pw - 44, py + 44, 17, 'rgba(179, 100, 31, 0.45)');
+
+  ctx.setFillStyle('#d9b780');
+  ctx.fillRect(px + 20, py + ph - 54, pw - 40, 7);
+  drawJar(ctx, px + 38, py + ph - 118, 36, 64, '#e6a86a');
+  drawJar(ctx, px + 100, py + ph - 102, 42, 48, '#a9c8bb');
+  drawJar(ctx, px + 168, py + ph - 128, 30, 74, '#d98a5f');
+}
+
+function drawPolaroidBag(
+  ctx: UniNamespace.CanvasContext,
+  px: number,
+  py: number,
+  pw: number,
+  ph: number,
+): void {
+  fillRoundRect(ctx, px, py, pw, ph, 2, '#f4e3d3');
+  ctx.setFillStyle('rgba(255, 255, 255, 0.5)');
+  ctx.fillRect(px, py + ph - 52, pw, 52);
+
+  ctx.setFillStyle('#e6b98a');
+  ctx.fillRect(px + 34, py + ph - 84, 54, 32);
+  ctx.fillRect(px + 96, py + ph - 104, 46, 52);
+  ctx.setFillStyle('#c98f5a');
+  ctx.fillRect(px + 150, py + ph - 70, 40, 18);
+
+  // 购物袋
+  ctx.setStrokeStyle('rgba(163, 90, 74, 0.75)');
+  ctx.setLineWidth(3);
+  ctx.beginPath();
+  ctx.arc(px + pw - 58, py + 72, 18, Math.PI, Math.PI * 2);
+  ctx.stroke();
+  fillRoundRect(ctx, px + pw - 92, py + 70, 68, 54, 5, '#f4d9c9');
+  ctx.setFillStyle('rgba(163, 90, 74, 0.55)');
+  ctx.fillRect(px + pw - 84, py + 84, 52, 6);
+}
+
+function drawPolaroidAdvices(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+): void {
+  ctx.save();
+  ctx.translate(375, 767);
+  ctx.rotate(-0.008);
+  ctx.translate(-325, -125);
+
+  fillRoundRect(ctx, 8, 10, 650, 250, 10, theme.shadow);
+  fillRoundRect(ctx, 0, 0, 650, 250, 10, '#fffdf8');
+  drawTape(ctx, 325, 2, 118, 27, 0.02, theme.tape);
+  drawChecklistTitle(ctx, '下个月记得', 28, 26, theme);
+  drawAdviceRows(ctx, data, theme, 86, 54, 28, 560);
+  ctx.restore();
+}
+
+/* ---------------- 年报头图 ---------------- */
+
+function drawYearHeader(
+  ctx: UniNamespace.CanvasContext,
+  data: YearPosterData,
+  theme: PosterTheme,
+): void {
+  drawBrand(ctx, theme, 56, 34);
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+
+  const title =
+    theme.id === 'journal'
+      ? `${data.yearLabel}的囤物手账`
+      : theme.id === 'fridge'
+        ? `${data.yearLabel}的冰箱`
+        : `${data.yearLabel}的拍立得`;
+  setFont(ctx, 44, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(title, 56, 66);
+  drawWavyUnderline(ctx, 56, 126, measure(ctx, title, 44) + 30, theme.accent);
+
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText(data.range, 56, 146);
+  setFont(ctx, 20, true);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(`记了 ${data.activeDays} 天 · 用掉 ${data.consumedUnits} 件`, 56, 176);
+
+  if (theme.id === 'journal') drawTape(ctx, 616, 48, 190, 46, -0.14, theme.tape);
+  else if (theme.id === 'fridge') {
+    drawMagnet(ctx, 612, 96, 24, theme.magnet);
+    drawMagnet(ctx, 664, 126, 15, theme.magnet2);
+  } else drawCamera(ctx, 588, 48, 0.03);
+
+  drawDashedLine(ctx, 56, 246, 694, 246, theme.line);
+  drawStar(ctx, 528, 210, 8, 'rgba(179, 100, 31, 0.28)');
+  drawHeart(ctx, 566, 206, 9, 'rgba(163, 90, 74, 0.25)');
+}
+
+/* ---------------- 共用小件 ---------------- */
+
+function drawBrand(ctx: UniNamespace.CanvasContext, theme: PosterTheme, x: number, y: number): void {
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  ctx.setFillStyle(theme.accent);
+  ctx.beginPath();
+  ctx.arc(x - 14, y + 12, 5, 0, Math.PI * 2);
+  ctx.fill();
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText('囤物有数 · 小囤', x, y);
+}
+
+function drawMonthLife(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+  x: number,
+  y: number,
+): void {
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.sub);
+  ctx.fillText(data.range, x, y);
+  setFont(ctx, 22, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(`这个月记了 ${data.activeDays} 天 · 用掉 ${data.consumedUnits} 件`, x, y + 30);
+  setFont(ctx, 18);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(data.topName ? `最常翻牌：${data.topName}` : '还没有消耗记录，下个月记几笔吧', x, y + 62);
+}
+
+function drawNote(
+  ctx: UniNamespace.CanvasContext,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  angle: number,
+  color: string,
+  tapeColor: string,
+  magnetColor: string | null,
+  paint: () => void,
+): void {
+  ctx.save();
+  ctx.translate(x + width / 2, y + height / 2);
+  ctx.rotate(angle);
+  ctx.translate(-width / 2, -height / 2);
+
+  fillRoundRect(ctx, 7, 9, width, height, 14, 'rgba(120, 88, 40, 0.10)');
+  fillRoundRect(ctx, 0, 0, width, height, 14, color);
+
+  // 右下角翘起来的折角
+  ctx.setFillStyle('rgba(255, 255, 255, 0.34)');
+  ctx.beginPath();
+  ctx.moveTo(width - 44, height);
+  ctx.lineTo(width, height - 44);
+  ctx.lineTo(width, height);
+  ctx.closePath();
+  ctx.fill();
+
+  if (magnetColor) drawMagnet(ctx, width / 2, 2, 15, magnetColor);
+  else drawTape(ctx, width / 2, 2, 108, 28, 0.03, tapeColor);
+
+  paint();
+  ctx.restore();
+}
+
+function paintStatNote(
+  ctx: UniNamespace.CanvasContext,
+  theme: PosterTheme,
   label: string,
   value: number,
   unit: string,
   sub: string,
-  theme: PosterTheme,
 ): void {
-  fillRoundRect(ctx, x, y, 300, 190, 24, theme.card);
-  if (theme.style === 'outline') {
-    strokeRoundRect(ctx, x + 0.5, y + 0.5, 299, 189, 24, theme.line);
-  } else {
-    fillRoundRect(ctx, x + 28, y + 24, 64, 6, 3, theme.accent);
-  }
-
-  setFont(ctx, 20);
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
+  setFont(ctx, 21, true);
   ctx.setFillStyle(theme.sub);
-  ctx.fillText(label, x + 28, y + 44);
+  ctx.fillText(label, 26, 34);
 
-  const known = value >= 0;
-  const valueText = known ? String(value) : '暂无';
-  const valueSize = known ? 64 : 40;
-  setFont(ctx, valueSize, true);
-  ctx.setFillStyle(known ? theme.accent : theme.sub);
-  ctx.fillText(valueText, x + 28, y + 76);
-  if (known) {
-    const valueWidth = measure(ctx, valueText, valueSize);
-    setFont(ctx, 20);
-    ctx.setFillStyle(theme.sub);
-    ctx.fillText(unit, x + 28 + valueWidth + 8, y + 116);
-  }
+  setFont(ctx, 70, true);
+  ctx.setFillStyle(theme.accent);
+  ctx.fillText(String(value), 26, 72);
+  const valueWidth = measure(ctx, String(value), 70);
+  setFont(ctx, 22, true);
+  ctx.setFillStyle(theme.text);
+  ctx.fillText(unit, 26 + valueWidth + 10, 112);
 
   setFont(ctx, 17);
   ctx.setFillStyle(theme.sub);
-  ctx.fillText(sub, x + 28, y + 150);
+  ctx.fillText(sub, 26, 158);
 }
 
-function drawAdvices(ctx: UniNamespace.CanvasContext, data: PosterData, theme: PosterTheme): void {
-  fillRoundRect(ctx, 40, 566, 6, 30, 3, theme.accent);
+function drawChecklistTitle(
+  ctx: UniNamespace.CanvasContext,
+  title: string,
+  x: number,
+  y: number,
+  theme: PosterTheme,
+): void {
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
   setFont(ctx, 28, true);
   ctx.setFillStyle(theme.text);
-  ctx.fillText('下月建议', 56, 562);
+  ctx.fillText(title, x, y);
+  drawWavyUnderline(ctx, x, y + 40, measure(ctx, title, 28) + 24, theme.accent);
+}
 
-  if (data.historical) {
-    setFont(ctx, 16);
-    ctx.setFillStyle(theme.sub);
-    ctx.fillText('历史月份按当月使用节奏给建议', 56, 598);
-  }
+function drawAdviceRows(
+  ctx: UniNamespace.CanvasContext,
+  data: PosterData,
+  theme: PosterTheme,
+  startY: number,
+  rowHeight: number,
+  x: number,
+  maxWidth: number,
+): void {
+  ctx.setTextAlign('left');
+  ctx.setTextBaseline('top');
 
-  const startY = data.historical ? 632 : 618;
   if (!data.advices.length) {
-    setFont(ctx, 21);
+    setFont(ctx, 20);
     ctx.setFillStyle(theme.sub);
-    ctx.fillText('这个月没有需要特别处理的事，保持记录就好。', 56, startY + 8);
+    ctx.fillText('这个月没什么要操心的，保持记录就好。', x, startY + 6);
     return;
   }
 
   data.advices.forEach((advice, index) => {
-    const rowY = startY + index * 88;
-    const label = KIND_LABEL[advice.kind] ?? '建议';
-    fillRoundRect(ctx, 56, rowY, 74, 34, 17, theme.chipBg);
-    setFont(ctx, 17);
-    ctx.setFillStyle(theme.chipText);
-    ctx.setTextAlign('center');
-    ctx.fillText(label, 56 + 37, rowY + 8);
-    ctx.setTextAlign('left');
+    const y = startY + index * rowHeight;
+    drawCheckbox(ctx, x, y, 28, theme.accent);
+
+    const dotColor =
+      advice.kind === 'act' ? theme.magnet : advice.kind === 'buy' ? theme.magnet2 : theme.sub;
+    ctx.setFillStyle(dotColor);
+    ctx.beginPath();
+    ctx.arc(x + 46, y + 14, 4, 0, Math.PI * 2);
+    ctx.fill();
 
     setFont(ctx, 21);
     ctx.setFillStyle(theme.text);
-    drawWrappedText(ctx, advice.title, 148, rowY - 2, 540, 30, 2, 21);
-
-    if (index < data.advices.length - 1) {
-      ctx.setStrokeStyle(theme.line);
-      ctx.setLineWidth(1);
-      ctx.beginPath();
-      ctx.moveTo(56, rowY + 72);
-      ctx.lineTo(694, rowY + 72);
-      ctx.stroke();
-    }
+    drawWrappedText(ctx, advice.title, x + 62, y - 1, maxWidth - 62, 27, 2, 21);
   });
 }
 
-function drawFooter(ctx: UniNamespace.CanvasContext, theme: PosterTheme, height: number): void {
+function drawCheckbox(ctx: UniNamespace.CanvasContext, x: number, y: number, size: number, color: string): void {
+  ctx.setStrokeStyle(color);
+  ctx.setLineWidth(2);
+  roundRectPath(ctx, x, y, size, size, 7);
+  ctx.stroke();
+}
+
+function drawThemedFooter(
+  ctx: UniNamespace.CanvasContext,
+  theme: PosterTheme,
+  height: number,
+  yearly: boolean,
+): void {
   ctx.setTextAlign('left');
   ctx.setTextBaseline('top');
-  const dividerY = height - 100;
-  ctx.setStrokeStyle(theme.line);
-  ctx.setLineWidth(1);
-  ctx.beginPath();
-  ctx.moveTo(56, dividerY);
-  ctx.lineTo(694, dividerY);
-  ctx.stroke();
+  drawDashedLine(ctx, 56, height - 96, 694, height - 96, theme.line);
 
   setFont(ctx, 18);
   ctx.setFillStyle(theme.sub);
-  ctx.fillText('—— 囤物有数 · 小囤', 56, dividerY + 22);
+  ctx.fillText(yearly ? '—— 小囤陪你又囤了一年' : '—— 小囤陪你记', 56, height - 78);
 
-  setFont(ctx, 16);
-  ctx.setFillStyle(theme.sub);
-  ctx.fillText('数据只存在你手机上', 56, dividerY + 54);
+  setFont(ctx, 15);
+  ctx.fillText('数据只存在你手机里', 56, height - 50);
 
-  fillRoundRect(ctx, 662, dividerY + 24, 32, 32, 10, theme.chipBg);
-  ctx.setFillStyle(theme.accent);
+  drawHeart(ctx, 674, height - 60, 9, 'rgba(179, 100, 31, 0.32)');
+}
+
+/* ---------------- 手绘小装饰 ---------------- */
+
+function drawTape(
+  ctx: UniNamespace.CanvasContext,
+  cx: number,
+  cy: number,
+  width: number,
+  height: number,
+  angle: number,
+  color: string,
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.rotate(angle);
+  ctx.setFillStyle(color);
+  ctx.fillRect(-width / 2, -height / 2, width, height);
+
+  ctx.setStrokeStyle('rgba(255, 255, 255, 0.36)');
+  ctx.setLineWidth(2);
+  for (let x = -width / 2 - height; x < width / 2; x += 20) {
+    ctx.beginPath();
+    ctx.moveTo(x, -height / 2);
+    ctx.lineTo(x + height * 0.7, height / 2);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+function drawMagnet(
+  ctx: UniNamespace.CanvasContext,
+  x: number,
+  y: number,
+  r: number,
+  color: string,
+): void {
+  ctx.setFillStyle(color);
   ctx.beginPath();
-  ctx.arc(678, dividerY + 40, 6, 0, Math.PI * 2);
+  ctx.arc(x, y, r, 0, Math.PI * 2);
   ctx.fill();
+
+  ctx.setFillStyle('rgba(255, 255, 255, 0.45)');
+  ctx.beginPath();
+  ctx.arc(x - r * 0.28, y - r * 0.3, r * 0.34, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.setStrokeStyle('rgba(0, 0, 0, 0.10)');
+  ctx.setLineWidth(1);
+  ctx.beginPath();
+  ctx.arc(x, y, r - 1, 0, Math.PI * 2);
+  ctx.stroke();
+}
+
+function drawSun(ctx: UniNamespace.CanvasContext, cx: number, cy: number, r: number, color: string): void {
+  ctx.setStrokeStyle(color);
+  ctx.setLineWidth(3);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.stroke();
+
+  for (let i = 0; i < 8; i += 1) {
+    const angle = (Math.PI * 2 * i) / 8;
+    ctx.beginPath();
+    ctx.moveTo(cx + Math.cos(angle) * (r + 7), cy + Math.sin(angle) * (r + 7));
+    ctx.lineTo(cx + Math.cos(angle) * (r + 17), cy + Math.sin(angle) * (r + 17));
+    ctx.stroke();
+  }
+}
+
+function drawStar(ctx: UniNamespace.CanvasContext, cx: number, cy: number, r: number, color: string): void {
+  ctx.setFillStyle(color);
+  ctx.beginPath();
+  for (let i = 0; i < 10; i += 1) {
+    const radius = i % 2 === 0 ? r : r * 0.44;
+    const angle = -Math.PI / 2 + (Math.PI * i) / 5;
+    const x = cx + Math.cos(angle) * radius;
+    const y = cy + Math.sin(angle) * radius;
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawHeart(ctx: UniNamespace.CanvasContext, cx: number, cy: number, size: number, color: string): void {
+  ctx.setFillStyle(color);
+  ctx.beginPath();
+  ctx.moveTo(cx, cy + size * 0.78);
+  ctx.bezierCurveTo(cx - size, cy + size * 0.18, cx - size * 0.78, cy - size * 0.68, cx, cy - size * 0.12);
+  ctx.bezierCurveTo(cx + size * 0.78, cy - size * 0.68, cx + size, cy + size * 0.18, cx, cy + size * 0.78);
+  ctx.closePath();
+  ctx.fill();
+}
+
+function drawCoffeeRing(ctx: UniNamespace.CanvasContext, cx: number, cy: number, r: number): void {
+  ctx.setStrokeStyle('rgba(154, 101, 20, 0.09)');
+  ctx.setLineWidth(6);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0.3, Math.PI * 1.92);
+  ctx.stroke();
+
+  ctx.setLineWidth(3);
+  ctx.beginPath();
+  ctx.arc(cx, cy, r - 9, 0.6, Math.PI * 1.7);
+  ctx.stroke();
+}
+
+function drawWavyUnderline(
+  ctx: UniNamespace.CanvasContext,
+  x: number,
+  y: number,
+  width: number,
+  color: string,
+): void {
+  ctx.setStrokeStyle(color);
+  ctx.setLineWidth(2.5);
+  ctx.beginPath();
+  for (let offset = 0; offset <= width; offset += 12) {
+    const px = x + offset;
+    const py = y + Math.sin(offset / 16) * 3;
+    if (offset === 0) ctx.moveTo(px, py);
+    else ctx.lineTo(px, py);
+  }
+  ctx.stroke();
+}
+
+function drawDashedLine(
+  ctx: UniNamespace.CanvasContext,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: string,
+): void {
+  ctx.setStrokeStyle(color);
+  ctx.setLineWidth(1);
+  const length = Math.hypot(x2 - x1, y2 - y1);
+  const dash = 6;
+  const gap = 8;
+  for (let pos = 0; pos < length; pos += dash + gap) {
+    const t1 = pos / length;
+    const t2 = Math.min((pos + dash) / length, 1);
+    ctx.beginPath();
+    ctx.moveTo(x1 + (x2 - x1) * t1, y1 + (y2 - y1) * t1);
+    ctx.lineTo(x1 + (x2 - x1) * t2, y1 + (y2 - y1) * t2);
+    ctx.stroke();
+  }
+}
+
+function drawJar(
+  ctx: UniNamespace.CanvasContext,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: string,
+): void {
+  fillRoundRect(ctx, x, y + 8, width, height - 8, 8, color);
+  ctx.setFillStyle('rgba(255, 255, 255, 0.42)');
+  ctx.fillRect(x + 4, y, width - 8, 10);
+  ctx.setFillStyle('rgba(255, 255, 255, 0.75)');
+  ctx.fillRect(x + width * 0.2, y + height * 0.42, width * 0.6, height * 0.2);
+}
+
+function drawMilk(ctx: UniNamespace.CanvasContext, x: number, y: number, scale: number, color: string): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+  ctx.setFillStyle(color);
+  ctx.beginPath();
+  ctx.moveTo(0, 18);
+  ctx.lineTo(20, 0);
+  ctx.lineTo(52, 0);
+  ctx.lineTo(72, 18);
+  ctx.lineTo(72, 92);
+  ctx.lineTo(0, 92);
+  ctx.closePath();
+  ctx.fill();
+  ctx.setFillStyle('rgba(255, 255, 255, 0.55)');
+  ctx.fillRect(6, 34, 60, 30);
+  ctx.restore();
+}
+
+function drawCamera(ctx: UniNamespace.CanvasContext, x: number, y: number, angle: number): void {
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.rotate(angle);
+  ctx.setStrokeStyle('rgba(74, 58, 44, 0.55)');
+  ctx.setLineWidth(3);
+  roundRectPath(ctx, 0, 10, 96, 66, 10);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(48, 43, 20, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.arc(48, 43, 9, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.beginPath();
+  ctx.moveTo(14, 10);
+  ctx.lineTo(28, 10);
+  ctx.lineTo(32, 0);
+  ctx.lineTo(60, 0);
+  ctx.lineTo(64, 10);
+  ctx.stroke();
+  ctx.restore();
+}
+
+function monthNumber(label: string): string {
+  const match = label.match(/(\d{1,2})\s*月/);
+  return match ? match[1] : label;
 }
 
 function drawSectionTitle(
@@ -676,10 +1418,14 @@ function drawSectionTitle(
 ): void {
   ctx.setTextAlign('left');
   ctx.setTextBaseline('top');
-  fillRoundRect(ctx, 40, y + 4, 6, 30, 3, theme.accent);
+  ctx.setFillStyle(theme.accent);
+  ctx.beginPath();
+  ctx.arc(46, y + 15, 5, 0, Math.PI * 2);
+  ctx.fill();
   setFont(ctx, 28, true);
   ctx.setFillStyle(theme.text);
-  ctx.fillText(title, 56, y);
+  ctx.fillText(title, 64, y);
+  drawWavyUnderline(ctx, 64, y + 38, measure(ctx, title, 28) + 22, theme.accent);
 }
 
 /* ---------------- 年报：全年总览 ---------------- */
@@ -736,11 +1482,12 @@ function drawCompactStatCard(
   theme: PosterTheme,
   known = true,
 ): void {
+  fillRoundRect(ctx, x + 6, y + 8, 300, 148, 22, theme.shadow);
   fillRoundRect(ctx, x, y, 300, 148, 22, theme.card);
-  if (theme.style === 'outline') {
-    strokeRoundRect(ctx, x + 0.5, y + 0.5, 299, 147, 22, theme.line);
+  if (theme.id === 'fridge') {
+    drawMagnet(ctx, x + 150, y, 13, theme.magnet);
   } else {
-    fillRoundRect(ctx, x + 28, y + 22, 52, 5, 2.5, theme.accent);
+    drawTape(ctx, x + 150, y, 96, 24, 0.02, theme.tape);
   }
 
   ctx.setTextAlign('left');
@@ -909,7 +1656,7 @@ function drawYearCategories(
   }
 
   const barX = 56;
-  const barY = 1266;
+  const barY = 1282;
   const barWidth = 638;
   const barHeight = 32;
   let cursor = barX;
@@ -936,7 +1683,7 @@ function drawYearCategories(
     const column = index % 2;
     const line = Math.floor(index / 2);
     const left = 56 + column * 338;
-    const top = 1310 + line * 32;
+    const top = 1326 + line * 32;
     fillRoundRect(
       ctx,
       56 + column * 338,
@@ -1120,9 +1867,23 @@ function formatExportTime(date: Date): string {
         <view class="save" :class="{ 'save--busy': saving }" @click="savePoster">
           {{ saving ? '正在生成…' : '保存图片' }}
         </view>
+        <!-- #ifdef H5 -->
+        <view class="tip">手机会弹出大图，长按图片即可存进相册</view>
+        <!-- #endif -->
+        <!-- #ifndef H5 -->
         <view class="tip">保存失败时会打开预览，长按图片也能存</view>
+        <!-- #endif -->
       </view>
     </template>
+
+    <!-- #ifdef H5 -->
+    <!-- 浏览器存不进相册，弹大图让用户长按保存 -->
+    <view v-if="h5PreviewUrl" class="image-sheet" @click="h5PreviewUrl = ''">
+      <image class="image-sheet__img" :src="h5PreviewUrl" mode="widthFix" @click.stop />
+      <view class="image-sheet__tip">长按图片 →「保存图片 / 存储到照片」</view>
+      <view class="image-sheet__done" @click.stop="h5PreviewUrl = ''">完成</view>
+    </view>
+    <!-- #endif -->
   </view>
 </template>
 
@@ -1279,5 +2040,45 @@ function formatExportTime(date: Date): string {
   font-size: 21rpx;
   line-height: 1.6;
   color: #a08a5f;
+}
+
+/* H5 保存后的大图：长按存相册 */
+.image-sheet {
+  position: fixed;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 999;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  padding: 48rpx 32rpx calc(48rpx + env(safe-area-inset-bottom));
+  background: rgba(20, 14, 6, 0.88);
+}
+
+.image-sheet__img {
+  width: 100%;
+  border-radius: 12rpx;
+}
+
+.image-sheet__tip {
+  margin-top: 28rpx;
+  text-align: center;
+  font-size: 24rpx;
+  line-height: 1.6;
+  color: #f5e6c4;
+}
+
+.image-sheet__done {
+  margin-top: 24rpx;
+  padding: 16rpx 64rpx;
+  border-radius: 999rpx;
+  background: #f2c96a;
+  color: #3a2b16;
+  font-size: 27rpx;
+  font-weight: 600;
 }
 </style>

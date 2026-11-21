@@ -32,8 +32,104 @@ const busyId = ref('');
 const brokenImages = ref<Record<string, true>>({});
 const { undoState, startUndo, undo } = useConsumeUndo();
 
+/* ---------------- 左滑删除 ---------------- */
+/** 滑开后露出的删除按钮宽度（px） */
+const ACTION_PX = uni.upx2px(120);
+/** 当前滑开的行 */
+const openId = ref('');
+/** 正在拖动的手指属于哪一行，以及当前位移 */
+const dragId = ref('');
+const dragX = ref(0);
+let startX = 0;
+let startY = 0;
+let startOffset = 0;
+let horizontalDrag = false;
+/** 滑完手指抬起后浏览器还会补一个 click，先压住，别顺手进了详情 */
+let suppressClickUntil = 0;
+
 function toast(title: string): void {
   uni.showToast({ title, icon: 'none' });
+}
+
+function onTouchStart(row: InventoryRow, event: TouchEvent): void {
+  const touch = event.touches[0];
+  if (!touch) return;
+  dragId.value = row.item.id;
+  startX = touch.clientX;
+  startY = touch.clientY;
+  startOffset = openId.value === row.item.id ? -ACTION_PX : 0;
+  dragX.value = startOffset;
+  horizontalDrag = false;
+}
+
+function onTouchMove(row: InventoryRow, event: TouchEvent): void {
+  if (dragId.value !== row.item.id) return;
+  const touch = event.touches[0];
+  if (!touch) return;
+  const dx = touch.clientX - startX;
+  const dy = touch.clientY - startY;
+  if (!horizontalDrag) {
+    if (Math.abs(dx) < 6) return;
+    // 竖直方向为主：交还给页面滚动，不当成滑动删除
+    if (Math.abs(dx) <= Math.abs(dy)) {
+      dragId.value = '';
+      return;
+    }
+    horizontalDrag = true;
+    if (openId.value && openId.value !== row.item.id) openId.value = '';
+  }
+  dragX.value = Math.min(0, Math.max(-ACTION_PX, startOffset + dx));
+}
+
+function onTouchEnd(row: InventoryRow): void {
+  if (dragId.value !== row.item.id) return;
+  openId.value = dragX.value < -ACTION_PX / 2 ? row.item.id : '';
+  if (horizontalDrag) suppressClickUntil = Date.now() + 300;
+  dragId.value = '';
+  dragX.value = 0;
+}
+
+/** 行的位移：拖着的行跟手，松手后滑到位，其余行为 0 */
+function rowStyle(row: InventoryRow): Record<string, string> {
+  const dragging = dragId.value === row.item.id;
+  const offset = dragging ? dragX.value : openId.value === row.item.id ? -ACTION_PX : 0;
+  if (!offset) return {};
+  return {
+    transform: `translateX(${offset}px)`,
+    transition: dragging ? 'none' : 'transform 0.2s ease',
+  };
+}
+
+function onRowClick(row: InventoryRow): void {
+  if (Date.now() < suppressClickUntil) return;
+  // 已经滑开时，点这一行先收回去，不进详情
+  if (openId.value === row.item.id) {
+    openId.value = '';
+    return;
+  }
+  openDetail(row);
+}
+
+async function askDelete(row: InventoryRow): Promise<void> {
+  const confirmed = await new Promise<boolean>((resolve) => {
+    uni.showModal({
+      title: '删除这件物品？',
+      content: `「${row.item.name}」的批次、消耗记录和相关提醒会一起删除，无法恢复。`,
+      confirmText: '删除',
+      confirmColor: '#b23a2f',
+      cancelText: '取消',
+      success: (res) => resolve(Boolean(res.confirm)),
+      fail: () => resolve(false),
+    });
+  });
+  if (!confirmed) return;
+  try {
+    await store.deleteItem(row.item.id);
+    openId.value = '';
+    toast('已删除');
+  } catch (err) {
+    toast(err instanceof Error ? err.message : '删除失败');
+  }
 }
 
 function expiryClass(row: InventoryRow): string {
@@ -102,37 +198,50 @@ function openDetail(row: InventoryRow): void {
 
 <template>
   <view v-if="rows.length" class="list">
-    <view v-for="row in rows" :key="row.item.id" class="row" @click="openDetail(row)">
-      <view class="row__thumb">
-        <image
-          v-if="row.item.image && !brokenImages[row.item.id]"
-          class="row__img"
-          :src="row.item.image"
-          mode="aspectFill"
-          @error="brokenImages[row.item.id] = true"
-        />
-        <view v-else class="row__img row__img--empty">
-          {{ itemEmoji(row.item.name, displayCategory(row.item)) }}
+    <view v-for="row in rows" :key="row.item.id" class="swipe">
+      <!-- 向左滑动后露在右侧的删除按钮 -->
+      <view class="swipe__action" @click.stop="askDelete(row)">删除</view>
+      <view
+        class="row"
+        :style="rowStyle(row)"
+        @click="onRowClick(row)"
+        @touchstart="onTouchStart(row, $event)"
+        @touchmove="onTouchMove(row, $event)"
+        @touchend="onTouchEnd(row)"
+      >
+        <view class="row__thumb">
+          <image
+            v-if="row.item.image && !brokenImages[row.item.id]"
+            class="row__img"
+            :src="row.item.image"
+            mode="aspectFill"
+            @error="brokenImages[row.item.id] = true"
+          />
+          <view v-else class="row__img row__img--empty">
+            {{ itemEmoji(row.item.name, displayCategory(row.item)) }}
+          </view>
         </view>
-      </view>
-      <view class="row__main">
-        <view class="row__name">{{ row.item.name }}</view>
-        <view class="row__sub">
-          <text v-if="showCategory">{{ displayCategory(row.item) }} · </text>{{ row.item.quantity }}
-          {{ row.item.unit }}
-          <text v-if="row.item.is_shared"> · 公用</text>
-          <text v-if="row.item.storage_text"> · {{ row.item.storage_text }}</text>
+        <view class="row__main">
+          <view class="row__name">{{ row.item.name }}</view>
+          <view class="row__sub">
+            <text v-if="showCategory">{{ displayCategory(row.item) }} · </text>{{ row.item.quantity }}
+            {{ row.item.unit }}
+            <text v-if="row.item.is_shared"> · 公用</text>
+            <text v-if="row.item.storage_text"> · {{ row.item.storage_text }}</text>
+          </view>
         </view>
-      </view>
-      <view class="row__side">
-        <view :class="['tag', expiryClass(row)]">{{ expiryText(row) }}</view>
-        <view v-if="row.isLowStock" class="tag tag--danger row__badge">库存低</view>
-        <view
-          v-if="row.item.quantity > 0"
-          :class="['consume', busyId === row.item.id ? 'consume--busy' : '']"
-          @click.stop="consumeOne(row)"
-        >
-          用掉 1
+        <view class="row__side">
+          <view class="row__tags">
+            <view :class="['tag', expiryClass(row)]">{{ expiryText(row) }}</view>
+            <view v-if="row.isLowStock" class="tag tag--danger row__badge">库存低</view>
+          </view>
+          <view
+            v-if="row.item.quantity > 0"
+            :class="['consume', busyId === row.item.id ? 'consume--busy' : '']"
+            @click.stop="consumeOne(row)"
+          >
+            用掉 1
+          </view>
         </view>
       </view>
     </view>
@@ -158,15 +267,43 @@ function openDetail(row: InventoryRow): void {
   box-shadow: 0 2rpx 12rpx rgba(96, 72, 30, 0.05);
 }
 
+/* 左滑删除：底色压在下面，行内容向左让开 */
+.swipe {
+  position: relative;
+  overflow: hidden;
+}
+
+/* 行高统一后，红色删除块铺满整行，每一条都一样高 */
+.swipe__action {
+  position: absolute;
+  right: 0;
+  top: 0;
+  bottom: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 120rpx;
+  background: #b23a2f;
+  color: #ffffff;
+  font-size: 26rpx;
+}
+
 .row {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
+  box-sizing: border-box;
+  /* 固定行高：不管有没有「库存低」「用掉 1」，滑出来的删除块都同样大 */
+  min-height: 164rpx;
   padding: 28rpx 0;
   border-bottom: 1rpx solid #f0e4ca;
+  background: #ffffff;
+  /* H5：横向手势留给删除，纵向交给页面滚动 */
+  touch-action: pan-y;
 }
 
-.row:last-child {
+.swipe:last-child .row {
   border-bottom: none;
 }
 
@@ -221,8 +358,14 @@ function openDetail(row: InventoryRow): void {
   align-items: flex-end;
 }
 
+/* 到期和「库存低」并排，侧栏不再多占一行，行高才能统一 */
+.row__tags {
+  display: flex;
+  align-items: center;
+}
+
 .row__badge {
-  margin-top: 10rpx;
+  margin-left: 8rpx;
 }
 
 .consume {

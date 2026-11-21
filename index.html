@@ -7,7 +7,9 @@
         CSS.supports('top: constant(a)'))
       document.write(
         '<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0, maximum-scale=1.0, minimum-scale=1.0' +
-        (coverSupport ? ', viewport-fit=cover' : '') + '" />')
+        (coverSupport ? ', viewport-fit=cover' : '') +
+        // 键盘弹出时只盖住页面，不让整页跟着变矮重排；输入框由管家页自己抬到键盘上方
+        ', interactive-widget=overlays-content' + '" />')
     </script>
     <title>囤物有数</title>
     <!--preload-links-->

@@ -5,6 +5,7 @@
 const KEYWORD_ICONS: Array<{ keys: string[]; icon: string }> = [
   { keys: ['维生素', '维c'], icon: '🍊' },
   { keys: ['奶', '乳'], icon: '🥛' },
+  { keys: ['洗面奶', '面膜', '护肤', '面霜', '乳液', '防晒', '精华', '身体乳'], icon: '🧴' },
   { keys: ['咖啡'], icon: '☕' },
   { keys: ['奶茶'], icon: '🧋' },
   { keys: ['茶'], icon: '🍵' },
@@ -21,12 +22,12 @@ const KEYWORD_ICONS: Array<{ keys: string[]; icon: string }> = [
   { keys: ['巧克力'], icon: '🍫' },
   { keys: ['糖'], icon: '🍬' },
   { keys: ['药', '胶囊', '颗粒', '冲剂', '感冒', '片'], icon: '💊' },
-  { keys: ['纸', '湿巾'], icon: '🧻' },
+  { keys: ['纸', '湿巾', '抽纸', '面巾', '卷纸'], icon: '🧻' },
   { keys: ['洗衣', '洗洁精', '清洁'], icon: '🧴' },
   { keys: ['口罩'], icon: '😷' },
   { keys: ['牙'], icon: '🪥' },
-  { keys: ['洗发', '沐浴', '洗手', '香皂'], icon: '🧼' },
-  { keys: ['油', '酱油', '醋', '盐', '酱', '调味'], icon: '🧂' },
+  { keys: ['洗发', '沐浴', '洗手', '香皂', '洗面皂', '皂'], icon: '🧼' },
+  { keys: ['油', '酱油', '醋', '盐', '酱', '调味', '苹果醋'], icon: '🧂' },
   { keys: ['电池'], icon: '🔋' },
   { keys: ['充电', '数据线', '插头'], icon: '🔌' },
   { keys: ['灯'], icon: '💡' },
@@ -69,10 +70,21 @@ export function categoryArt(category: string): string {
   return CATEGORY_ART[category] || CATEGORY_ART['其他'];
 }
 
+/**
+ * 取最长的命中关键词，避免「面包」被「面」抢成面条、「奶茶」被「奶」抢成牛奶。
+ * 长度相同才按关键词表的先后顺序取第一个。
+ */
 export function itemEmoji(name: string, category: string): string {
   const text = (name || '').toLowerCase();
+  let icon = '';
+  let bestLength = 0;
   for (const entry of KEYWORD_ICONS) {
-    if (entry.keys.some((key) => text.includes(key))) return entry.icon;
+    for (const key of entry.keys) {
+      if (key.length > bestLength && text.includes(key)) {
+        icon = entry.icon;
+        bestLength = key.length;
+      }
+    }
   }
-  return CATEGORY_ICONS[category] || '📦';
+  return icon || CATEGORY_ICONS[category] || '📦';
 }

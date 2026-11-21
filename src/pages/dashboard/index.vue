@@ -2,10 +2,13 @@
 import { computed, ref } from 'vue';
 import { onShow } from '@dcloudio/uni-app';
 import InventoryList from '@/components/InventoryList.vue';
+import TabBar from '@/components/TabBar.vue';
+import FeatureTour from '@/components/FeatureTour.vue';
 import { useInventoryStore } from '@/stores/inventory';
 import { DISPLAY_CATEGORIES, displayCategory } from '@/constants/categories';
 import { ensureReminderPermissionOnce, runReminderCheck, scheduleLocalReminders } from '@/services/reminders';
 import { describeDays } from '@/utils/date';
+import { rememberCategoryTarget } from '@/services/category-nav';
 import { categoryArt } from '@/utils/item-visual';
 
 const store = useInventoryStore();
@@ -108,6 +111,8 @@ function nearestClass(days: number): string {
 }
 
 function openCategory(name: string): void {
+  // 原始分类名走同进程变量，避免中文在 App 查询串里被编码后对不上
+  rememberCategoryTarget(name);
   uni.navigateTo({ url: `/pages/category/index?name=${encodeURIComponent(name)}` });
 }
 
@@ -122,6 +127,7 @@ function openShopping(): void {
 }
 
 onShow(async () => {
+  uni.hideTabBar({ animation: false });
   try {
     await store.init();
     markFreshCategories();
@@ -179,7 +185,7 @@ onShow(async () => {
         <view v-else-if="!categoryGroups.length" class="empty">
           <view class="empty__title">这里还没有东西</view>
           <view class="empty__desc">
-            去「管家」页点右下角 + 拍照入库，或先在「我的」里重置演示数据
+            去「管家」页点右下角 + 拍照入库，或者手动填写
           </view>
         </view>
 
@@ -227,6 +233,9 @@ onShow(async () => {
         </view>
       </template>
     </view>
+
+    <TabBar current="dashboard" />
+    <FeatureTour current="dashboard" />
   </view>
 </template>
 
@@ -345,82 +354,15 @@ onShow(async () => {
   min-height: 48rpx;
 }
 
-/* 物资线稿：一下一下地小跳，落地压扁、起跳拉长，像货架上的东西在蹦 */
+/* 物资线稿：静静摆在卡片上，不参与跳动 */
 .cat-card__icon {
   width: 72rpx;
   height: 72rpx;
-  transform-origin: 50% 100%;
-  animation: supply-float 1.9s ease-in-out infinite;
-  will-change: transform;
 }
 
-/* 错开相位，十张卡此起彼伏 */
-.cat-card:nth-child(2n) .cat-card__icon {
-  animation-delay: -0.5s;
-}
-
-.cat-card:nth-child(3n) .cat-card__icon {
-  animation-delay: -0.95s;
-}
-
-.cat-card:nth-child(5n) .cat-card__icon {
-  animation-delay: -1.45s;
-}
-
-@keyframes supply-float {
-  0%,
-  8% {
-    transform: translateY(5rpx) scale(1.06, 0.94);
-  }
-  20% {
-    transform: translateY(0) scale(0.97, 1.03);
-  }
-  38% {
-    transform: translateY(-26rpx) scale(0.98, 1.04);
-  }
-  50% {
-    transform: translateY(-30rpx) scale(1, 1);
-  }
-  66% {
-    transform: translateY(-14rpx) scale(0.99, 1.01);
-  }
-  78% {
-    transform: translateY(2rpx) scale(1.06, 0.94);
-  }
-  88% {
-    transform: translateY(-7rpx) scale(1, 1);
-  }
-  100% {
-    transform: translateY(5rpx) scale(1.06, 0.94);
-  }
-}
-
-/* 刚入库的类：物资从上方落进卡片，卡片描一圈暖光，2.2s 后恢复 */
+/* 刚入库的类：卡片描一圈暖光，2.2s 后恢复 */
 .cat-card--fresh {
   animation: card-glow 2.2s ease-out both;
-}
-
-.cat-card--fresh .cat-card__icon {
-  animation:
-    supply-drop 0.85s cubic-bezier(0.18, 0.9, 0.24, 1) both,
-    supply-float 1.9s ease-in-out 0.85s infinite;
-}
-
-@keyframes supply-drop {
-  0% {
-    transform: translateY(-64rpx) scale(0.35) rotate(-8deg);
-    opacity: 0;
-  }
-  55% {
-    transform: translateY(10rpx) scale(1.15) rotate(3deg);
-    opacity: 1;
-  }
-  75% {
-    transform: translateY(-6rpx) scale(1.02) rotate(-1deg);
-  }
-  100% {
-    transform: translateY(5rpx) scale(1.06, 0.94) rotate(0deg);
-  }
 }
 
 @keyframes card-glow {
@@ -440,8 +382,10 @@ onShow(async () => {
   overflow: hidden;
   display: inline-flex;
   align-items: center;
-  padding: 4rpx 12rpx;
-  font-size: 20rpx;
+  padding: 8rpx 18rpx;
+  font-size: 24rpx;
+  font-weight: 600;
+  line-height: 1.2;
   color: #c25a50;
   background: rgba(194, 90, 80, 0.12);
   border-radius: 999rpx;
@@ -450,6 +394,40 @@ onShow(async () => {
 .cat-card__flag--warn {
   color: #8f5a08;
   background: rgba(193, 135, 30, 0.16);
+}
+
+/* 「N 种该补」便签：加大一档，用更醒目的橘红字 */
+.cat-card__flag--live {
+  color: #c2410c;
+  background: rgba(234, 88, 12, 0.15);
+  transform-origin: 50% 100%;
+  animation: flag-hop 2.6s ease-in-out infinite;
+}
+
+/* 错开相位，几张卡片不会一起弹 */
+.cat-card:nth-child(2n) .cat-card__flag--live {
+  animation-delay: -0.7s;
+}
+
+.cat-card:nth-child(3n) .cat-card__flag--live {
+  animation-delay: -1.3s;
+}
+
+@keyframes flag-hop {
+  0%,
+  64%,
+  100% {
+    transform: translateY(0) rotate(0deg);
+  }
+  8% {
+    transform: translateY(-8rpx) rotate(-2deg);
+  }
+  18% {
+    transform: translateY(1rpx) rotate(1.5deg);
+  }
+  26% {
+    transform: translateY(-3rpx) rotate(0deg);
+  }
 }
 
 /* 一道高光缓缓扫过标签，不做跳动，也不改变布局 */
@@ -508,10 +486,9 @@ onShow(async () => {
 
 /* 系统开了「减弱动态效果」就全停，页面信息不依赖动画 */
 @media (prefers-reduced-motion: reduce) {
-  .cat-card__icon,
   .cat-card--low,
   .cat-card--fresh,
-  .cat-card--fresh .cat-card__icon,
+  .cat-card__flag--live,
   .cat-card__flag--live::after {
     animation: none !important;
   }

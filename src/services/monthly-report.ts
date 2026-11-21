@@ -106,6 +106,8 @@ export interface DayUsage {
   name: string;
   unit: string;
   category: string;
+  /** 物品照片；没有照片时用 emoji 兜底 */
+  image: string | null;
   units: number;
 }
 
@@ -115,12 +117,28 @@ export interface DayOpen {
   name: string;
   unit: string;
   category: string;
+  /** 物品照片；没有照片时用 emoji 兜底 */
+  image: string | null;
   /** 这天这件物品开了几批 */
   batchCount: number;
   /** 开封后保质期（月） */
   paoMonths: number | null;
   /** 包装上的到期日 */
   expiryDate: string | null;
+}
+
+/** 某一天存进来的某件东西；同一天同一物品的新入库和补货合并成一条 */
+export interface DayAdd {
+  itemId: string;
+  name: string;
+  unit: string;
+  category: string;
+  /** 物品照片；没有照片时用 emoji 兜底 */
+  image: string | null;
+  /** 这天存进来的件数 */
+  units: number;
+  /** 是不是这天新建的物品（否则是给已有物品补货） */
+  newItem: boolean;
 }
 
 export interface DayCell {
@@ -135,6 +153,8 @@ export interface DayCell {
   rows: DayUsage[];
   /** 这天开封的东西，按物品去重 */
   opens: DayOpen[];
+  /** 这天存入的东西（新建物品或补货），按件数从多到少 */
+  adds: DayAdd[];
 }
 
 export interface MonthReport {
@@ -401,18 +421,29 @@ function buildWeeks(
   return buckets;
 }
 
-/* ---------------- 品类占比：按使用天数，跨单位可比 ---------------- */
+/* ---------------- 品类占比：按记录天数，一天只归一个主要品类 ---------------- */
 
-function buildCategories(source: ReportSource, stats: ReportItem[]): CategoryShare[] {
-  const itemById = new Map(source.items.map((item) => [item.id, item]));
+function buildCategories(daily: DayCell[]): CategoryShare[] {
   const byCategory = new Map<string, number>();
 
-  for (const stat of stats) {
-    if (!stat.useDays) continue;
-    const item = itemById.get(stat.item.id);
-    if (!item) continue;
-    const name = displayCategory(item);
-    byCategory.set(name, (byCategory.get(name) ?? 0) + stat.useDays);
+  for (const cell of daily) {
+    if (!cell.rows.length) continue;
+    // 一天只记一次：按当天用掉件数最多的品类归属。
+    // 同一天用了几样东西不会把一天重复算进多个品类，圆环中心才能和有记录的天数对上。
+    const unitsByCategory = new Map<string, number>();
+    for (const row of cell.rows) {
+      unitsByCategory.set(row.category, (unitsByCategory.get(row.category) ?? 0) + row.units);
+    }
+    let primary = '';
+    let primaryUnits = -1;
+    for (const [name, units] of unitsByCategory) {
+      if (units > primaryUnits) {
+        primary = name;
+        primaryUnits = units;
+      }
+    }
+    if (!primary) continue;
+    byCategory.set(primary, (byCategory.get(primary) ?? 0) + 1);
   }
 
   const total = [...byCategory.values()].reduce((sum, days) => sum + days, 0);
@@ -860,6 +891,7 @@ export function buildMonthReport(source: ReportSource, month: string): MonthRepo
         name: item.name,
         unit: item.unit,
         category: displayCategory(item),
+        image: item.image,
         units: row.delta,
       });
     }
@@ -895,11 +927,47 @@ export function buildMonthReport(source: ReportSource, month: string): MonthRepo
         name: item.name,
         unit: item.unit,
         category: displayCategory(item),
+        image: item.image,
         batchCount: 1,
         paoMonths: batch.pao_months,
         expiryDate: batch.expiry_date,
       });
     }
+  }
+
+  // 存入记录：新建物品看 item.created_at，给已有物品补货看负数消耗流水；
+  // 两者都算「这天存进来的东西」，点开后再分新入库 / 补货。
+  const addsByDay = new Map<string, Map<string, DayAdd>>();
+  const recordAdd = (day: string, item: Item, units: number, isNew: boolean): void => {
+    if (units <= 0) return;
+    let rows = addsByDay.get(day);
+    if (!rows) {
+      rows = new Map();
+      addsByDay.set(day, rows);
+    }
+    const prev = rows.get(item.id);
+    if (prev) {
+      prev.units += units;
+      prev.newItem = prev.newItem || isNew;
+      return;
+    }
+    rows.set(item.id, {
+      itemId: item.id,
+      name: item.name,
+      unit: item.unit,
+      category: displayCategory(item),
+      image: item.image,
+      units,
+      newItem: isNew,
+    });
+  };
+  for (const item of source.items) {
+    const day = dayOf(item.created_at);
+    if (inRange(day, start, end)) recordAdd(day, item, Math.max(0, item.quantity), true);
+  }
+  for (const { row, itemId, day } of buys) {
+    const item = index.itemById.get(itemId);
+    if (item) recordAdd(day, item, Math.abs(row.delta), false);
   }
 
   for (let dayNumber = 1; dayNumber <= diffDays(start, lastDay) + 1; dayNumber += 1) {
@@ -912,6 +980,9 @@ export function buildMonthReport(source: ReportSource, month: string): MonthRepo
       rows: [...(rowsByDay.get(iso)?.values() ?? [])].sort((a, b) => b.units - a.units),
       opens: [...(opensByDay.get(iso)?.values() ?? [])].sort(
         (a, b) => b.batchCount - a.batchCount || a.name.localeCompare(b.name),
+      ),
+      adds: [...(addsByDay.get(iso)?.values() ?? [])].sort(
+        (a, b) => b.units - a.units || a.name.localeCompare(b.name),
       ),
     });
   }
@@ -927,7 +998,7 @@ export function buildMonthReport(source: ReportSource, month: string): MonthRepo
     })
     .sort((a, b) => (b.lastUseDaysAgo ?? 999) - (a.lastUseDaysAgo ?? 999))
     .slice(0, 3);
-  const categories = buildCategories(source, stats);
+  const categories = buildCategories(daily);
   const itemShares = buildItemShares(stats, consumedUnits);
   const nextMonth = buildNextMonthPlan(source, stats, month, isCurrent, today, {
     activeDays,
