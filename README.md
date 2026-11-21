@@ -2,6 +2,8 @@
 
 > 本地优先的宿舍物品与临期管理 App。拍照入库、库存分类、临期提醒、月报，还有一个叫「小囤」的 AI 管家。
 
+[![CI](https://github.com/Carys-0312/tunwu-youshu/actions/workflows/ci.yml/badge.svg)](https://github.com/Carys-0312/tunwu-youshu/actions/workflows/ci.yml)
+
 [uni-app](https://uniapp.dcloud.net.cn/) · Vue 3 · TypeScript · Pinia · Vite · Apache-2.0
 
 App 用 uni-app（Vue 3）一套代码同时构建 **H5 与 Android**。库存、照片、批次和提醒默认只存在设备本机；只有拍照识别、AI 问答、月报润色和多设备同步需要后端。
