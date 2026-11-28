@@ -99,14 +99,6 @@ function saveState(userId: string, state: SyncState): void {
     console.warn('[auto-sync] 保存同步状态失败', err);
   }
 }
-
-/** 当前账号上次成功同步的本机时间；没有记录返回 null */
-export function lastSyncAt(): number | null {
-  const session = getSession();
-  if (!session) return null;
-  return loadState(session.user.id)?.at ?? null;
-}
-
 /** 内容指纹：行顺序无关，任何一张表发生变化都会变 */
 async function localChecksum(): Promise<string> {
   const data = await readAllTables();

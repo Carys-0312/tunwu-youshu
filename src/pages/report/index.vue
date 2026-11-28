@@ -336,11 +336,6 @@ const categorySlices = computed(() => {
   });
 });
 
-/** 品类圆环中间的总天数：每个有记录的日子只记一次，和圆环各段相加一致 */
-const categoryTotalDays = computed(() =>
-  (report.value?.categories ?? []).reduce((sum, category) => sum + category.days, 0),
-);
-
 /** 圆环旁边的主力图例：占比最高的那一类 */
 const topCategory = computed(
   () =>
