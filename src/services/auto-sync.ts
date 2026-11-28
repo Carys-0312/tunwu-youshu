@@ -180,7 +180,7 @@ export async function rememberSync(revision: number): Promise<void> {
  * - 本机没改过、服务器也没有更新 → 直接返回（不发请求）
  * - 这台设备第一次同步这个账号：服务器有数据就先拉下来，没有就把本机推上去
  * - 本机改过 → 推送；没改过但服务器 revision 更新 → 拉取
- * - force=true 供「立即同步」使用：跳过冷却，并尽量和服务器对一次账
+ * - force=true：跳过冷却，立即和服务器对一次账（手动调试用）
  */
 export async function runAutoSync(
   options: { checkRemote?: boolean; force?: boolean } = {},
