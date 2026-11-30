@@ -753,14 +753,19 @@ async function importData(): Promise<void> {
       </view>
       <view class="action">
         <text>系统通知</text>
-        <view
-          :class="['notify-status', notifyActionable ? 'notify-status--action' : '']"
-          @click="notifyActionable ? handleNotifyAction() : null"
-        >
+        <view class="notify-status">
           <view :class="['notify-status__dot', `notify-status__dot--${notifyState}`]" />
-          <text :class="['action__hint', notifyActionable ? 'notify-status__link' : '']">
-            {{ notifyStatusLabel }}
+          <text class="action__hint">
+            {{ notifyActionable ? (notifyState === 'needs-exact' ? '已开启' : '未开启') : notifyStatusLabel }}
           </text>
+          <view
+            v-if="notifyActionable"
+            class="notify-btn"
+            hover-class="notify-btn--tap"
+            @click="handleNotifyAction"
+          >
+            {{ notifyActionLabel }}
+          </view>
         </view>
       </view>
       <view v-if="!isH5 && diagnostics.supported" class="action" @click="testNotification">
@@ -1184,11 +1189,22 @@ page {
 .notify-status {
   display: flex;
   align-items: center;
-  max-width: 64%;
+  max-width: 72%;
 }
 
-.notify-status--action {
-  cursor: pointer;
+.notify-btn {
+  flex: none;
+  margin-left: 16rpx;
+  padding: 8rpx 24rpx;
+  border-radius: 999rpx;
+  background: #9a6514;
+  color: #fffaf0;
+  font-size: 22rpx;
+  line-height: 1.5;
+}
+
+.notify-btn--tap {
+  opacity: 0.82;
 }
 
 .notify-status__dot {
@@ -1211,11 +1227,6 @@ page {
 
 .notify-status__dot--needs-exact {
   background: #d9a33b;
-}
-
-.notify-status__link {
-  color: #9a6514;
-  text-decoration: underline;
 }
 
 .quiet {

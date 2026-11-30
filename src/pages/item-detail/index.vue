@@ -314,7 +314,10 @@ async function clearOpened(batch: BatchView): Promise<void> {
           <view class="batch__row tour-anchor-edit">
             <text class="batch__label">印刷到期</text>
             <picker mode="date" :value="batch.expiry_date || todayISO()" @change="changeExpiry(batch, $event)">
-              <text class="batch__value">{{ batch.expiry_date ?? '未填写' }}</text>
+              <view class="batch__edit" hover-class="batch__edit--tap">
+                <text class="batch__value">{{ batch.expiry_date ?? '未填写' }}</text>
+                <text class="batch__edit-btn">修改日期</text>
+              </view>
             </picker>
           </view>
 
@@ -528,6 +531,27 @@ async function clearOpened(batch: BatchView): Promise<void> {
 
 .batch__value {
   color: #3a2b16;
+}
+
+/* 印刷到期：用实心按钮明确告诉用户这里可以改 */
+.batch__edit {
+  display: flex;
+  align-items: center;
+}
+
+.batch__edit--tap {
+  opacity: 0.72;
+}
+
+.batch__edit-btn {
+  flex: none;
+  margin-left: 14rpx;
+  padding: 8rpx 20rpx;
+  border-radius: 999rpx;
+  background: #9a6514;
+  color: #fffaf0;
+  font-size: 22rpx;
+  line-height: 1.5;
 }
 
 /* 开封后按 PAO 算出来的实际到期日，比印刷日期更值得注意 */
